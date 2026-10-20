@@ -21,7 +21,9 @@ Tick the boxes as work lands. A phase is done when its exit criteria are met.
 - [x] `mrz.colab`: detect the runtime, mount Drive, resolve data/run roots, copy data to local
       disk, report environment.
 - [x] `notebooks/_bootstrap.md` (canonical first cell) + `notebooks/00_environment_check.ipynb`.
-- [ ] Push the repo to a private Git remote that the Colab runtime can clone from.
+- [x] Push the repo to a private Git remote that the Colab runtime can clone from
+      (`pablo-escobar-ops/mrz-research`, private; header-auth clone verified).
+- [ ] Run `00_environment_check.ipynb` on a Colab T4 via VS Code (needs the user's token + Drive).
 
 **Exit:** local `ruff`, `mypy` and `pytest` are green. The environment-check notebook runs
 end-to-end on a remote Colab runtime.

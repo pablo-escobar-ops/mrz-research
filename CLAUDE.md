@@ -80,6 +80,13 @@ mypy
 pytest -q                           # CPU-only; no datasets needed
 ```
 
+Remote: private repo `https://github.com/pablo-escobar-ops/mrz-research` (branch `main`).
+There is no SSH key on this machine, so push over HTTPS with the `gh` credentials (global git
+config stays untouched):
+```bash
+git -c credential.helper= -c "credential.helper=!gh auth git-credential" push
+```
+
 ## Notebook workflow (remote Colab runtime)
 
 - The notebook file lives in this repo but its kernel runs on the Colab VM, so the package must
