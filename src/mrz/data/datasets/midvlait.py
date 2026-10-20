@@ -12,6 +12,7 @@ MRZ lines are the template fields named ``mrz_p1``, ``mrz_p2`` (and ``mrz_p3`` f
 
 import json
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
 
@@ -42,27 +43,42 @@ def parse_template(
     return template_from_lines(width, height, lines) if lines else None
 
 
-def download(raw_root: Path, client: FtpClient | None = None) -> Path:
-    """Download all MRZ-bearing LAIT documents. Idempotent; returns the dataset directory."""
-    client = client or FtpClient()
-    root = raw_root / NAME
+def _download_document(doc: str, root: Path) -> bool:
+    """Fetch one document if it has an MRZ (own FTP connection). Returns True if it has one."""
+    client = FtpClient()
+    remote = f"{REMOTE_ROOT}/{doc}"
     try:
-        for doc in client.list_names(REMOTE_ROOT):
-            remote = f"{REMOTE_ROOT}/{doc}"
-            template_json = root / doc / f"{doc}.png.json"
-            if not template_json.is_file():
-                template_json.parent.mkdir(parents=True, exist_ok=True)
-                template_json.write_bytes(client.read_bytes(f"{remote}/{doc}.png.json"))
-            fields = json.loads(template_json.read_text(encoding="utf-8"))
-            if not any(k.startswith("mrz_") for e in fields["fields"] for k in e):
-                continue
-            client.download(f"{remote}/{doc}.png", root / doc / f"{doc}.png")
-            for sub in (f"{doc}_images", f"{doc}_groundtruth"):
-                for name in client.list_names(f"{remote}/{sub}"):
-                    client.download(f"{remote}/{sub}/{name}", root / doc / sub / name)
-            logger.info("midvlait: %s ready", doc)
+        template_json = root / doc / f"{doc}.png.json"
+        if not template_json.is_file():
+            template_json.parent.mkdir(parents=True, exist_ok=True)
+            template_json.write_bytes(client.read_bytes(f"{remote}/{doc}.png.json"))
+        fields = json.loads(template_json.read_text(encoding="utf-8"))
+        if not any(k.startswith("mrz_") for e in fields["fields"] for k in e):
+            return False
+        client.download(f"{remote}/{doc}.png", root / doc / f"{doc}.png")
+        for sub in (f"{doc}_images", f"{doc}_groundtruth"):
+            for name in client.list_names(f"{remote}/{sub}"):
+                client.download(f"{remote}/{sub}/{name}", root / doc / sub / name)
+        return True
     finally:
         client.close()
+
+
+def download(raw_root: Path, workers: int = 4) -> Path:
+    """Download all MRZ-bearing LAIT documents. Idempotent; returns the dataset directory.
+
+    The dataset is ~3,800 small files, so per-file FTP round trips dominate; documents are
+    fetched in parallel over ``workers`` connections.
+    """
+    root = raw_root / NAME
+    lister = FtpClient()
+    try:
+        docs = lister.list_names(REMOTE_ROOT)
+    finally:
+        lister.close()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        has_mrz = list(pool.map(lambda doc: _download_document(doc, root), docs))
+    logger.info("midvlait: %d of %d documents have an MRZ", sum(has_mrz), len(docs))
     return root
 
 

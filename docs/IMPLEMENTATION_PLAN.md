@@ -87,9 +87,13 @@ pre-render a shard cache on a CPU-only runtime (Phase 5).
 
 ## Phase 5: OCR, SVTRv2-CTC (`mrz.ocr`)
 
-- [ ] Investigate which SVTRv2 variants OpenOCR ships pretrained weights for. Prefer the smallest
-      variant with pretrained weights (mobile). Vendor the minimal model code with attribution
-      (Apache-2.0).
+- [x] Investigate which SVTRv2 variants OpenOCR ships pretrained weights for: **T (5.13M),
+      S (11.25M), B (19.76M)**, English weights trained on Union14M-L-Filter (avg 94.8 / 96.1 /
+      96.6% on the common benchmarks). The checkpoints are Google Drive folders, linked from
+      `Topdu/OpenOCR/configs/rec/svtrv2/readme.md`; fetch them with `gdown` on Colab. The
+      first-stage config is `svtrv2_rctc.yml`. **Start with SVTRv2-T** (mobile); fall back to
+      S only if T misses the accuracy target.
+- [ ] Vendor the minimal model code with attribution (check the OpenOCR licence file).
 - [ ] CTC codec (pure NumPy greedy decode) and preprocessing (resize to height 48, aspect-preserving
       right pad to 1024), shared by training, eval and the mobile reference.
 - [ ] Training loop: AdamW, AMP, grad accumulation, resumable, best-checkpoint by val line accuracy.

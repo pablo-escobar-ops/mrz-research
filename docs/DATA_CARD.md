@@ -40,6 +40,9 @@ Known annotation defects (flagged via `flags.format_ok = false`, never silently 
 - MIDV-LAIT `egy_passport_04`: `mrz_p1` has 43 characters.
 - Specimen MRZs often have invalid check digits (e.g. MIDV-500 `18_dza_passport`). This is
   tracked in `flags.checks_ok`, and such rows are still used for training and evaluation.
+- **MIDV-LAIT uses `0` as a placeholder for (almost) every check digit**, so 0 of 34
+  well-formed documents pass the checks. Raw-OCR evaluation is unaffected, but LAIT **cannot**
+  be used to evaluate checksum-aware post-processing (future work).
 
 ## Storage plan (free Colab + 15 GB Drive)
 
@@ -57,4 +60,4 @@ Raw archives are too big for Drive (MIDV-2020 is 123 GB in total, MIDV-500 33 GB
 |---|---|---|---|---|---|
 | MIDV-500 | 4,500 | 14 (?) | expected 4,500 | 15 | TBD (Colab run) |
 | MIDV-2020 | 28,949 | 400 | TBD (Colab run) | 400 | TBD |
-| MIDV-LAIT | garbled in PDF | — | TBD | 35 | TBD |
+| MIDV-LAIT | garbled in PDF | — | **700** (verified locally) | **35** | **657** (20 malformed: `egy_passport_04`; 23 with a cut line) |

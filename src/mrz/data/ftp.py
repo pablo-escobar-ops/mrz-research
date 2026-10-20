@@ -7,6 +7,7 @@
 
 import ftplib
 import hashlib
+import logging
 import tarfile
 import time
 from collections.abc import Callable, Iterator
@@ -122,7 +123,8 @@ class FtpClient:
 
                 self._retry(_fetch, f"download {remote_path} @ {offset}")
             partial.replace(local_path)
-            logger.info("downloaded %s (%.1f MB)", remote_path, total / 1e6)
+            level = logging.INFO if total > 50_000_000 else logging.DEBUG
+            logger.log(level, "downloaded %s (%.1f MB)", remote_path, total / 1e6)
         if md5 is not None and md5_of(local_path) != md5:
             local_path.unlink()
             raise ChecksumMismatchError(f"MD5 mismatch for {remote_path}; local copy deleted")
