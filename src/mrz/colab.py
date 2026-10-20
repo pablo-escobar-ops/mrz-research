@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from mrz.utils.logging import configure_logging, get_logger
+from mrz.utils.progress import track
 from mrz.utils.run import environment_info
 
 logger = get_logger(__name__)
@@ -116,9 +117,8 @@ def stage_to_local(source: Path, destination: Path) -> Path:
         ``destination``.
     """
     copied = skipped = 0
-    for src in source.rglob("*"):
-        if not src.is_file():
-            continue
+    files = [p for p in source.rglob("*") if p.is_file()]
+    for src in track(files, f"stage {source.name}", unit="file"):
         dst = destination / src.relative_to(source)
         if dst.is_file() and dst.stat().st_size == src.stat().st_size:
             skipped += 1
@@ -130,10 +130,13 @@ def stage_to_local(source: Path, destination: Path) -> Path:
     return destination
 
 
-def show(image_bgr: Any, max_width: int = 1400) -> None:
-    """Display a BGR image inline in a notebook (no matplotlib needed)."""
+def show(image_bgr: Any, max_width: int = 1400, rgb: bool = False) -> None:
+    """Display a BGR (or, with ``rgb=True``, RGB) image inline in a notebook (no matplotlib)."""
     import cv2
     from IPython.display import Image, display
+
+    if rgb:
+        image_bgr = cv2.cvtColor(image_bgr, cv2.COLOR_RGB2BGR)
 
     if image_bgr.shape[1] > max_width:
         factor = max_width / image_bgr.shape[1]

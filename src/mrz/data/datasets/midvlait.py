@@ -21,8 +21,9 @@ from mrz.data.ftp import FtpClient
 from mrz.data.imageio import image_size
 from mrz.data.records import TemplateMrz, build_record
 from mrz.data.schema import ManifestRecord
-from mrz.geometry.quads import rect_to_quad
+from mrz.geometry.quads import Quad, rect_to_quad, rect_to_quad_ccw
 from mrz.utils.logging import get_logger
+from mrz.utils.progress import track
 
 logger = get_logger(__name__)
 
@@ -30,17 +31,31 @@ NAME: Literal["midvlait"] = "midvlait"
 REMOTE_ROOT = "/midv-lait/dataset"
 
 
+def _line_quad(rect: list[float]) -> Quad:
+    """Quad of an MRZ line rectangle ``[x, y, w, h]`` in reading order.
+
+    A rectangle taller than wide holds a vertical line: on portrait templates (e.g.
+    ``irq_passport_05``) the MRZ is rotated 90 degrees counter-clockwise and reads bottom to top.
+    """
+    x, y, w, h = rect
+    return rect_to_quad_ccw(x, y, w, h) if h > w else rect_to_quad(x, y, w, h)
+
+
 def parse_template(
     fields_json: dict[str, object], width: float, height: float
 ) -> TemplateMrz | None:
     """MRZ lines from a LAIT template annotation, or None if the document has no MRZ."""
     fields = {k: v for entry in fields_json["fields"] for k, v in entry.items()}  # type: ignore[attr-defined]
-    lines = [
-        (str(spec["value"]), rect_to_quad(*spec["quad"]))
+    rects = [
+        (str(spec["value"]), spec["quad"])
         for name, spec in fields.items()
         if name.startswith("mrz_")
     ]
-    return template_from_lines(width, height, lines) if lines else None
+    if not rects:
+        return None
+    rotated = all(h > w for _, (_, _, w, h) in rects)
+    lines = [(text, _line_quad(rect)) for text, rect in rects]
+    return template_from_lines(width, height, lines, rotated_ccw=rotated)
 
 
 def _download_document(doc: str, root: Path) -> bool:
@@ -77,7 +92,8 @@ def download(raw_root: Path, workers: int = 4) -> Path:
     finally:
         lister.close()
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        has_mrz = list(pool.map(lambda doc: _download_document(doc, root), docs))
+        results = pool.map(lambda doc: _download_document(doc, root), docs)
+        has_mrz = list(track(results, "midvlait documents", total=len(docs), unit="doc"))
     logger.info("midvlait: %d of %d documents have an MRZ", sum(has_mrz), len(docs))
     return root
 

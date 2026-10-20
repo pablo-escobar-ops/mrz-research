@@ -5,7 +5,6 @@ summary, written to persistent storage) -> optionally ``archive_raw`` (one tar o
 new VM session can ``restore_raw`` instead of re-downloading).
 """
 
-import tarfile
 from pathlib import Path
 from types import ModuleType
 from typing import Literal
@@ -13,8 +12,10 @@ from typing import Literal
 from mrz.data import manifest as mf
 from mrz.data.datasets import midv500, midv2020, midvlait
 from mrz.data.schema import ManifestRecord
+from mrz.utils.archive import pack_directory, unpack
 from mrz.utils.config import StrictModel
 from mrz.utils.logging import get_logger
+from mrz.utils.progress import track
 
 logger = get_logger(__name__)
 
@@ -47,7 +48,7 @@ def build_manifest(
 ) -> list[ManifestRecord]:
     """Build, split, leakage-check and write ``<manifests_root>/<name>.jsonl`` (+ summary)."""
     config = config or PrepareConfig()
-    records = list(_MODULES[name].build_records(raw_root))
+    records = list(track(_MODULES[name].build_records(raw_root), f"{name} manifest", unit="img"))
     if not records:
         raise RuntimeError(f"no records for {name} under {raw_root}; download it first")
     if name in config.train_datasets:
@@ -63,18 +64,8 @@ def build_manifest(
 
 
 def archive_raw(name: DatasetName, raw_root: Path, archive_dir: Path) -> Path:
-    """Pack ``raw_root/<name>`` into one uncompressed tar (images are already compressed).
-
-    Writing one large file to Google Drive is much faster than many small ones.
-    """
-    archive_dir.mkdir(parents=True, exist_ok=True)
-    target = archive_dir / f"{name}.tar"
-    tmp = target.with_suffix(".tar.tmp")
-    with tarfile.open(tmp, "w") as tar:
-        tar.add(raw_root / name, arcname=name)
-    tmp.replace(target)
-    logger.info("archived %s -> %s (%.2f GB)", name, target, target.stat().st_size / 1e9)
-    return target
+    """Pack ``raw_root/<name>`` into ``archive_dir/<name>.tar`` (one big file suits Drive)."""
+    return pack_directory(raw_root / name, archive_dir / f"{name}.tar")
 
 
 def restore_raw(name: DatasetName, raw_root: Path, archive_dir: Path) -> Path:
@@ -83,7 +74,5 @@ def restore_raw(name: DatasetName, raw_root: Path, archive_dir: Path) -> Path:
     if destination.is_dir() and any(destination.iterdir()):
         logger.info("%s already present at %s", name, destination)
         return destination
-    with tarfile.open(archive_dir / f"{name}.tar") as tar:
-        tar.extractall(raw_root, filter="data")
-    logger.info("restored %s from %s", name, archive_dir)
+    unpack(archive_dir / f"{name}.tar", raw_root)
     return destination

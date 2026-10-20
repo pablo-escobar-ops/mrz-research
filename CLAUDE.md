@@ -64,6 +64,7 @@ mrz-research/
 │   └── colab.py                # runtime helpers used by notebooks (Drive, paths, env report)
 ├── notebooks/                  # thin .ipynb drivers: bootstrap cell + config + function calls
 ├── tests/                      # pytest, mirrors src/mrz/, runs locally on CPU without datasets
+├── third_party/                # licences of vendored code (OpenOCR, Apache-2.0)
 ├── docs/
 ├── data/                       # GITIGNORED
 └── runs/                       # GITIGNORED
@@ -118,6 +119,11 @@ git -c credential.helper= -c "credential.helper=!gh auth git-credential" push
   Heavy deps (torch, cv2) are imported only in the modules that need them.
 - **Logging:** stdlib `logging` via `mrz.utils.logging.get_logger`. No `print` in `src/`.
   Never log raw MRZ strings or images from private data.
+- **Progress:** every long-running function (downloads, extraction, archiving, cache builds,
+  training/eval loops) shows a tqdm bar via `mrz.utils.progress` (`track`, `bar`, `byte_bar`).
+  Logging records the milestones, and the bar shows liveness.
+- **Third-party code:** vendored files keep their licence header and attribution, plus a copy of
+  the licence under `third_party/` (e.g. `mrz/ocr/svtrv2.py` ← OpenOCR, Apache-2.0).
 - **Errors:** specific exceptions from `mrz.core.errors`, never bare `except`. Pipeline stages
   return typed results with a failure reason instead of `None`.
 - **Value objects:** `@dataclass(frozen=True, slots=True)`.

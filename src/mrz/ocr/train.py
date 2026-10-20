@@ -1,0 +1,395 @@
+"""SVTRv2-CTC training (paper, Sec. II-C: pretrained -> Syn-MRZ -> MIDV-2020, AdamW).
+
+One function, ``train``, runs one stage from a YAML config (``configs/ocr/*.yaml``):
+
+* initialisation: OpenOCR pretrained weights (stage 1) or the best checkpoint of the previous
+  stage (stage 2);
+* step-based loop (the synthetic stream is endless) with AMP fp16, gradient accumulation,
+  gradient clipping and OneCycle cosine LR;
+* batches are drawn from Syn-MRZ with probability ``data.synth_fraction`` and from cached real
+  crops otherwise;
+* periodic validation on real crops; ``best.pt`` by line accuracy on the first validation set;
+  ``last.pt`` (full state) for resuming after a Colab disconnect.
+
+Unspecified in the paper (all NOT IN PAPER): batch size, LR, schedule, step counts,
+augmentation, synthetic/real mixing.
+"""
+
+from collections.abc import Iterable, Iterator
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from pydantic import Field
+from torch import nn
+from torch.utils.data import DataLoader
+from torch.utils.tensorboard import SummaryWriter
+
+from mrz.ocr import crops as crop_cache
+from mrz.ocr.augment import CropAugConfig, WindowConfig
+from mrz.ocr.codec import CtcCodec
+from mrz.ocr.data import Batch, Collate, CropDataset, SynthDataset
+from mrz.ocr.evaluate import evaluate_crops, write_predictions
+from mrz.ocr.model import MrzRecognizer, OcrModelConfig, build_model, load_pretrained
+from mrz.ocr.preprocess import OcrInputSpec
+from mrz.ocr.pretrained import ensure_openocr_checkpoint
+from mrz.synth.fonts import ensure_ocrb
+from mrz.synth.generator import SynthConfig
+from mrz.utils.checkpoint import (
+    capture_rng_state,
+    load_checkpoint,
+    restore_rng_state,
+    save_checkpoint,
+)
+from mrz.utils.config import StrictModel
+from mrz.utils.device import get_device
+from mrz.utils.logging import get_logger
+from mrz.utils.progress import bar
+from mrz.utils.run import RunContext, start_run
+from mrz.utils.seed import seed_everything
+
+logger = get_logger(__name__)
+
+
+class InitConfig(StrictModel):
+    """Where the weights of a stage come from (exactly one source)."""
+
+    openocr: bool = False  # OpenOCR pretrained weights for ``model.variant``
+    # A previous stage: a best.pt path, or a run name (latest run of that name is used).
+    checkpoint: str | None = None
+
+
+class CropSource(StrictModel):
+    """A slice of a crop cache."""
+
+    dataset: str
+    splits: tuple[str, ...] | None = None  # None: all splits
+    clip_frame_stride: int = 1  # near-duplicate video-frame sub-sampling (NOT IN PAPER)
+    max_samples: int | None = None  # deterministic random subset (e.g. faster validation)
+
+
+class OcrDataConfig(StrictModel):
+    """Training and validation data."""
+
+    synth_fraction: float = Field(1.0, ge=0.0, le=1.0)  # share of batches from Syn-MRZ
+    synth: SynthConfig = SynthConfig()
+    train: tuple[CropSource, ...] = ()
+    val: tuple[CropSource, ...] = ()
+    augment: CropAugConfig = CropAugConfig()
+    eval_window: WindowConfig = WindowConfig()
+    synth_workers: int = 2
+    real_workers: int = 2
+
+
+class OptimConfig(StrictModel):
+    """AdamW + OneCycle (cosine) as in OpenOCR's SVTRv2 recipe."""
+
+    lr: float = 3e-4
+    weight_decay: float = 0.05
+    warmup_fraction: float = 0.075  # OneCycle pct_start (OpenOCR: 1.5 of 20 epochs)
+    grad_clip: float = 5.0
+
+
+class OcrTrainConfig(StrictModel):
+    """One OCR training stage (``configs/ocr/*.yaml``)."""
+
+    name: str
+    seed: int = 0
+    model: OcrModelConfig = OcrModelConfig()
+    input_height: int = 48
+    input_width: int = 1024
+    init: InitConfig = InitConfig()
+    data: OcrDataConfig = OcrDataConfig()
+    optim: OptimConfig = OptimConfig()
+    batch_size: int = 64
+    grad_accum: int = 1
+    max_steps: int = 20_000
+    eval_every: int = 1_000
+    checkpoint_every: int = 500
+    log_every: int = 50
+    eval_batch_size: int = 128
+    amp: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class TrainPaths:
+    """Filesystem roots used by training (from ``mrz.colab.resolve_paths`` on Colab).
+
+    Attributes:
+        runs_root: Run directories (Drive).
+        crops_root: Crop caches, one subdirectory per dataset (local VM disk).
+        fonts_dir: OCR-B font cache.
+        weights_dir: Pretrained-weights cache (Drive).
+    """
+
+    runs_root: Path
+    crops_root: Path
+    fonts_dir: Path
+    weights_dir: Path
+
+
+def _crop_dataset(
+    sources: tuple[CropSource, ...],
+    paths: TrainPaths,
+    spec: OcrInputSpec,
+    seed: int,
+    augment: CropAugConfig | None,
+    window: WindowConfig,
+) -> CropDataset:
+    selected: list[crop_cache.LineCrop] = []
+    cache_dirs: dict[str, Path] = {}
+    for source in sources:
+        cache_dir = paths.crops_root / source.dataset
+        cache_dirs[source.dataset] = cache_dir
+        rows = crop_cache.select_crops(
+            crop_cache.read_index(cache_dir),
+            splits=source.splits,  # type: ignore[arg-type]
+            clip_frame_stride=source.clip_frame_stride,
+        )
+        if source.max_samples is not None and len(rows) > source.max_samples:
+            keep = np.random.default_rng(seed).choice(len(rows), source.max_samples, replace=False)
+            rows = [rows[i] for i in sorted(keep)]
+        logger.info("%s %s: %d line crops", source.dataset, source.splits or "all", len(rows))
+        selected.extend(rows)
+    return CropDataset(selected, cache_dirs, augment, window, spec)
+
+
+def _infinite(loader: Iterable[Batch]) -> Iterator[Batch]:
+    while True:
+        yield from loader
+
+
+def _batches(cfg: OcrTrainConfig, paths: TrainPaths, codec: CtcCodec) -> Iterator[Batch]:
+    """Endless training batches, mixing Syn-MRZ and real crops per ``synth_fraction``."""
+    spec = OcrInputSpec(cfg.input_height, cfg.input_width)
+    collate = Collate(codec)
+    streams: list[Iterator[Batch]] = []
+    weights: list[float] = []
+    if cfg.data.synth_fraction > 0:
+        fonts = ensure_ocrb(paths.fonts_dir)
+        synth = SynthDataset(fonts, cfg.data.synth, spec)
+        loader = DataLoader(
+            synth,
+            batch_size=cfg.batch_size,
+            num_workers=cfg.data.synth_workers,
+            collate_fn=collate,
+            pin_memory=torch.cuda.is_available(),
+            persistent_workers=cfg.data.synth_workers > 0,
+            prefetch_factor=4 if cfg.data.synth_workers > 0 else None,
+        )
+        streams.append(iter(loader))
+        weights.append(cfg.data.synth_fraction)
+    if cfg.data.synth_fraction < 1:
+        if not cfg.data.train:
+            raise ValueError("synth_fraction < 1 requires data.train crop sources")
+        real = _crop_dataset(
+            cfg.data.train, paths, spec, cfg.seed, cfg.data.augment, cfg.data.eval_window
+        )
+        loader = DataLoader(
+            real,
+            batch_size=cfg.batch_size,
+            shuffle=True,
+            drop_last=True,
+            num_workers=cfg.data.real_workers,
+            collate_fn=collate,
+            pin_memory=torch.cuda.is_available(),
+            persistent_workers=cfg.data.real_workers > 0,
+        )
+        streams.append(_infinite(loader))
+        weights.append(1 - cfg.data.synth_fraction)
+    rng = np.random.default_rng(cfg.seed)
+    probs = np.asarray(weights) / sum(weights)
+    while True:
+        yield next(streams[int(rng.choice(len(streams), p=probs))])
+
+
+def _param_groups(model: nn.Module, weight_decay: float) -> list[dict[str, Any]]:
+    """No weight decay on biases, norms and learned tokens (OpenOCR ``filter_bias_and_bn``)."""
+    decay: list[nn.Parameter] = []
+    no_decay: list[nn.Parameter] = []
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        (no_decay if param.ndim <= 1 or name.endswith("char_token") else decay).append(param)
+    return [
+        {"params": decay, "weight_decay": weight_decay},
+        {"params": no_decay, "weight_decay": 0.0},
+    ]
+
+
+def _resolve_checkpoint(value: str, runs_root: Path) -> Path:
+    """A checkpoint path, or ``best.pt`` of the latest run named ``value``.
+
+    Raises:
+        FileNotFoundError: if neither exists.
+    """
+    path = Path(value)
+    if path.suffix:
+        path = path if path.is_absolute() else runs_root / path
+        if path.is_file():
+            return path
+        raise FileNotFoundError(path)
+    runs = sorted(
+        p for p in runs_root.glob(f"*_{value}_*") if (p / "checkpoints/best.pt").is_file()
+    )
+    if not runs:
+        raise FileNotFoundError(f"no run named {value!r} with a best checkpoint in {runs_root}")
+    return runs[-1] / "checkpoints" / "best.pt"
+
+
+def _initialise(model: MrzRecognizer, cfg: OcrTrainConfig, paths: TrainPaths) -> None:
+    if cfg.init.openocr == (cfg.init.checkpoint is not None):
+        raise ValueError("set exactly one of init.openocr and init.checkpoint")
+    if cfg.init.openocr:
+        load_pretrained(model, ensure_openocr_checkpoint(cfg.model.variant, paths.weights_dir))
+    else:
+        assert cfg.init.checkpoint is not None
+        source = _resolve_checkpoint(cfg.init.checkpoint, paths.runs_root)
+        model.load_state_dict(load_checkpoint(source)["model"])
+        logger.info("initialised from %s", source)
+
+
+def train(cfg: OcrTrainConfig, paths: TrainPaths, resume: bool = True) -> RunContext:
+    """Run (or resume) one OCR training stage. Returns the run directory."""
+    seed_everything(cfg.seed)
+    run, resumed = start_run(paths.runs_root, cfg.name, cfg, resume=resume)
+    device = get_device()
+    codec = CtcCodec()
+    spec = OcrInputSpec(cfg.input_height, cfg.input_width)
+
+    model = build_model(cfg.model, codec).to(device)
+    optimizer = torch.optim.AdamW(_param_groups(model, cfg.optim.weight_decay), lr=cfg.optim.lr)
+    scheduler = torch.optim.lr_scheduler.OneCycleLR(
+        optimizer,
+        max_lr=cfg.optim.lr,
+        total_steps=cfg.max_steps,
+        pct_start=cfg.optim.warmup_fraction,
+        anneal_strategy="cos",
+        cycle_momentum=False,
+    )
+    use_amp = cfg.amp and device.type == "cuda"
+    scaler = torch.amp.GradScaler(device.type, enabled=use_amp)
+    step, best = 0, -1.0
+    if resumed:
+        state = load_checkpoint(run.last_checkpoint, map_location=device)
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+        scaler.load_state_dict(state["scaler"])
+        step, best = state["step"], state["best"]
+        restore_rng_state(state["rng"])
+        logger.info("resumed at step %d (best line accuracy %.4f)", step, best)
+    else:
+        _initialise(model, cfg, paths)
+
+    val_sets = [
+        _crop_dataset((source,), paths, spec, cfg.seed, None, cfg.data.eval_window)
+        for source in cfg.data.val
+    ]
+    ctc = nn.CTCLoss(blank=0, zero_infinity=True)
+    writer = SummaryWriter(str(run.tensorboard))
+    batches = _batches(cfg, paths, codec)
+
+    def save_last() -> None:
+        save_checkpoint(
+            run.last_checkpoint,
+            {
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "scheduler": scheduler.state_dict(),
+                "scaler": scaler.state_dict(),
+                "step": step,
+                "best": best,
+                "rng": capture_rng_state(),
+                "config": cfg.model_dump(mode="json"),
+            },
+        )
+
+    def validate() -> None:
+        nonlocal best
+        results: dict[str, Any] = {"step": step}
+        for source, dataset in zip(cfg.data.val, val_sets, strict=True):
+            metrics, preds = evaluate_crops(
+                model,
+                dataset,
+                device,
+                codec,
+                cfg.eval_batch_size,
+                cfg.data.real_workers,
+                cfg.amp,
+                f"val {source.dataset}",
+            )
+            for key, value in asdict(metrics).items():
+                writer.add_scalar(f"val_{source.dataset}/{key}", value, step)
+            results[source.dataset] = asdict(metrics)
+            logger.info(
+                "step %d | val %s: line acc %.4f, CER %.4f, full MRZ %.4f",
+                step,
+                source.dataset,
+                metrics.line_accuracy,
+                metrics.cer,
+                metrics.full_mrz_accuracy,
+            )
+        if val_sets:
+            primary = results[cfg.data.val[0].dataset]["line_accuracy"]
+            if primary > best:
+                best = primary
+                save_checkpoint(
+                    run.best_checkpoint,
+                    {
+                        "model": model.state_dict(),
+                        "step": step,
+                        "metrics": results,
+                        "config": cfg.model_dump(mode="json"),
+                    },
+                )
+                write_predictions(preds, run.root / "val_predictions.jsonl")
+                logger.info("new best line accuracy %.4f at step %d", best, step)
+        run.write_json("metrics.json", {"best_line_accuracy": best, "last": results})
+
+    model.train()
+    if step == 0 and val_sets:
+        validate()  # zero-shot reference point
+    with bar("train", total=cfg.max_steps, unit="step") as progress:
+        progress.update(step)
+        running = 0.0
+        while step < cfg.max_steps:
+            optimizer.zero_grad(set_to_none=True)
+            for _ in range(cfg.grad_accum):
+                batch = next(batches)
+                images = batch.images.to(device, non_blocking=True)
+                with torch.autocast(device.type, dtype=torch.float16, enabled=use_amp):
+                    logits = model(images)
+                log_probs = logits.float().log_softmax(-1).permute(1, 0, 2)  # (T, B, C)
+                input_lengths = torch.full((images.shape[0],), log_probs.shape[0], dtype=torch.long)
+                loss = ctc(
+                    log_probs,
+                    batch.targets.to(device),
+                    input_lengths.to(device),
+                    batch.target_lengths.to(device),
+                )
+                scaler.scale(loss / cfg.grad_accum).backward()
+                running += loss.item() / cfg.grad_accum
+            scaler.unscale_(optimizer)
+            nn.utils.clip_grad_norm_(model.parameters(), cfg.optim.grad_clip)
+            scaler.step(optimizer)
+            scaler.update()
+            scheduler.step()
+            step += 1
+            progress.update(1)
+
+            if step % cfg.log_every == 0:
+                avg = running / cfg.log_every
+                running = 0.0
+                writer.add_scalar("train/loss", avg, step)
+                writer.add_scalar("train/lr", scheduler.get_last_lr()[0], step)
+                progress.set_postfix(loss=f"{avg:.4f}", refresh=False)
+            if step % cfg.eval_every == 0 or step == cfg.max_steps:
+                validate()
+            if step % cfg.checkpoint_every == 0 or step == cfg.max_steps:
+                save_last()
+    writer.close()
+    logger.info("finished %s: best line accuracy %.4f", run.root, best)
+    return run

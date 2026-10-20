@@ -17,6 +17,7 @@ dependencies = [
     "rapidfuzz>=3.5",
     "scipy>=1.10",
     "pillow>=10.0",
+    "tqdm>=4.66",
 ]
 
 [project.optional-dependencies]
@@ -26,11 +27,11 @@ train = [
     "torchvision>=0.16",
     "timm>=0.9",
     "segmentation-models-pytorch>=0.3.3",
+    "gdown>=5.0",  # OpenOCR pretrained weights (Google Drive); preinstalled on Colab
     "albumentations>=1.4",
     "tensorboard>=2.14",
     "pandas>=2.0",
     "pyarrow>=14",
-    "tqdm>=4.66",
 ]
 export = [
     "onnx>=1.15",
@@ -44,6 +45,7 @@ dev = [
     "pytest-cov>=5.0",
     "pre-commit>=3.5",
     "types-PyYAML",
+    "types-tqdm",
 ]
 
 [tool.setuptools.packages.find]
@@ -83,6 +85,11 @@ plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
 module = ["mrz.core.*", "mrz.eval.*", "mrz.geometry.*"]
 strict = true
+
+[[tool.mypy.overrides]]
+# nn.Module.__call__ is typed as returning Any.
+module = ["mrz.ocr.*"]
+warn_return_any = false
 
 [[tool.mypy.overrides]]
 module = ["cv2.*", "scipy.*", "torch.*", "google.*", "rapidfuzz.*", "IPython.*"]

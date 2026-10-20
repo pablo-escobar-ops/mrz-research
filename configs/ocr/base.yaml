@@ -1,0 +1,29 @@
+# Shared settings for SVTRv2-CTC training stages (mrz.ocr.train.OcrTrainConfig).
+# Paper, Sec. II-C: SVTRv2 CTC, 48x1024 input, AdamW, multi-stage transfer learning.
+# Batch size, LR, schedule, step counts, augmentation: NOT IN PAPER.
+seed: 0
+model:
+  variant: tiny            # SVTRv2-T (5.1M params); fall back to "small" if T misses the target
+  drop_path_rate: 0.1
+input_height: 48
+input_width: 1024
+batch_size: 64             # T4 16 GB with AMP
+grad_accum: 1
+eval_batch_size: 128
+amp: true
+log_every: 50
+checkpoint_every: 500      # ~1 min of T4 time lost at most on a disconnect
+optim:
+  weight_decay: 0.05       # OpenOCR SVTRv2 recipe
+  warmup_fraction: 0.075   # OpenOCR: 1.5 of 20 epochs
+  grad_clip: 5.0
+data:
+  synth_workers: 2         # Colab free has 2 vCPUs
+  real_workers: 2
+  eval_window:             # validation/test crop: tight line box + fixed margins (line heights)
+    margin_x: [0.3, 0.3]
+    margin_y: [0.15, 0.15]
+  val:
+    - dataset: midv2020
+      splits: [val]
+      max_samples: 3000    # deterministic subset keeps validation under ~1 min

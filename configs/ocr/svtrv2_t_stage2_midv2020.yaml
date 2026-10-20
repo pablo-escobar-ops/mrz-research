@@ -1,0 +1,17 @@
+# Stage 2: fine-tune the best stage-1 checkpoint on MIDV-2020 train crops.
+# 25% of batches stay synthetic (NOT IN PAPER): MIDV-2020 is TD3-only, so this keeps TD1/TD2
+# line layouts (needed later for ID cards) from being forgotten.
+extends: base.yaml
+name: ocr_svtrv2_t_stage2_midv2020
+init:
+  checkpoint: ocr_svtrv2_t_stage1_synth   # latest run of that name -> checkpoints/best.pt
+optim:
+  lr: 1.0e-4
+max_steps: 10000           # ~15 epochs over the ~42k MIDV-2020 train lines
+eval_every: 1000
+data:
+  synth_fraction: 0.25
+  train:
+    - dataset: midv2020
+      splits: [train]
+      clip_frame_stride: 1

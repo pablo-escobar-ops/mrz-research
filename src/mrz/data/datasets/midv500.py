@@ -25,6 +25,7 @@ from mrz.data.records import TemplateMrz, build_record
 from mrz.data.schema import ManifestRecord
 from mrz.geometry.quads import as_quad
 from mrz.utils.logging import get_logger
+from mrz.utils.progress import track
 
 logger = get_logger(__name__)
 
@@ -68,7 +69,8 @@ def parse_template(
 def _extract_archive(zip_path: Path, root: Path, jpeg_quality: int) -> int:
     count = 0
     with zipfile.ZipFile(zip_path) as archive:
-        for info in archive.infolist():
+        members = archive.infolist()
+        for info in track(members, f"extract {zip_path.name}", unit="file", leave=False):
             name = info.filename
             if info.is_dir() or "/videos/" in name:
                 continue
@@ -101,7 +103,7 @@ def download(
     archives = raw_root / "_archives" / NAME
     try:
         md5 = parse_md5_list(client.read_bytes(f"{REMOTE_ROOT}/md5.txt").decode("utf-8"))
-        for doc in documents:
+        for doc in track(documents, "midv500 documents", unit="doc"):
             done_marker = root / doc / ".extracted"
             if done_marker.is_file():
                 continue

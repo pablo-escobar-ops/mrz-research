@@ -16,11 +16,13 @@ from pathlib import Path
 from typing import BinaryIO
 
 from mrz.utils.logging import get_logger
+from mrz.utils.progress import byte_bar
 
 logger = get_logger(__name__)
 
 SMARTENGINES_HOST = "smartengines.com"
 _CHUNK = 1 << 20
+_PROGRESS_MIN_BYTES = 50_000_000  # files below this size get no progress bar of their own
 
 
 class ChecksumMismatchError(RuntimeError):
@@ -30,8 +32,9 @@ class ChecksumMismatchError(RuntimeError):
 class _HashingReader:
     """File-like wrapper hashing everything read through it (for streamed archives)."""
 
-    def __init__(self, raw: BinaryIO) -> None:
+    def __init__(self, raw: BinaryIO, on_read: Callable[[int], object] | None = None) -> None:
         self._raw = raw
+        self._on_read = on_read
         self.md5 = hashlib.md5()
         self.bytes_read = 0
 
@@ -39,6 +42,8 @@ class _HashingReader:
         data = self._raw.read(size)
         self.md5.update(data)
         self.bytes_read += len(data)
+        if self._on_read is not None:
+            self._on_read(len(data))
         return data
 
 
@@ -102,8 +107,17 @@ class FtpClient:
         assert isinstance(value, int)
         return value
 
-    def download(self, remote_path: str, local_path: Path, md5: str | None = None) -> Path:
+    def download(
+        self,
+        remote_path: str,
+        local_path: Path,
+        md5: str | None = None,
+        show_progress: bool | None = None,
+    ) -> Path:
         """Download (or resume) a file; skip it if already complete. Verifies ``md5`` if given.
+
+        A byte progress bar is shown when ``show_progress`` is true, or by default for files
+        larger than 50 MB.
 
         Raises:
             ChecksumMismatchError: if the finished file's MD5 differs from ``md5``.
@@ -114,14 +128,27 @@ class FtpClient:
         if local_path.is_file() and local_path.stat().st_size == total:
             logger.debug("already downloaded: %s", local_path)
         else:
-            while not partial.is_file() or partial.stat().st_size < total:
-                offset = partial.stat().st_size if partial.is_file() else 0
+            if show_progress is None:
+                show_progress = total > _PROGRESS_MIN_BYTES
+            name = remote_path.rsplit("/", 1)[-1]
+            with byte_bar(name, total=total, leave=False, enabled=show_progress) as progress:
+                while not partial.is_file() or partial.stat().st_size < total:
+                    offset = partial.stat().st_size if partial.is_file() else 0
+                    progress.n = offset
+                    progress.refresh()
 
-                def _fetch(ftp: ftplib.FTP, offset: int = offset) -> None:
-                    with partial.open("ab") as fh:
-                        ftp.retrbinary(f"RETR {remote_path}", fh.write, _CHUNK, rest=offset or None)
+                    def _fetch(ftp: ftplib.FTP, offset: int = offset) -> None:
+                        with partial.open("ab") as fh:
 
-                self._retry(_fetch, f"download {remote_path} @ {offset}")
+                            def _write(chunk: bytes) -> None:
+                                fh.write(chunk)
+                                progress.update(len(chunk))
+
+                            ftp.retrbinary(
+                                f"RETR {remote_path}", _write, _CHUNK, rest=offset or None
+                            )
+
+                    self._retry(_fetch, f"download {remote_path} @ {offset}")
             partial.replace(local_path)
             level = logging.INFO if total > 50_000_000 else logging.DEBUG
             logger.log(level, "downloaded %s (%.1f MB)", remote_path, total / 1e6)
@@ -142,13 +169,18 @@ class FtpClient:
         return b"".join(chunks)
 
     @contextmanager
-    def open_stream(self, remote_path: str) -> Iterator[_HashingReader]:
-        """Sequential read stream of a remote file (no retries: restart on failure)."""
+    def open_stream(
+        self, remote_path: str, on_read: Callable[[int], object] | None = None
+    ) -> Iterator[_HashingReader]:
+        """Sequential read stream of a remote file (no retries: restart on failure).
+
+        ``on_read(n_bytes)`` is called after every read (used for progress bars).
+        """
         ftp = self._connection()
         conn = ftp.transfercmd(f"RETR {remote_path}")
         raw = conn.makefile("rb")
         try:
-            yield _HashingReader(raw)
+            yield _HashingReader(raw, on_read)
         finally:
             raw.close()
             conn.close()
@@ -170,7 +202,11 @@ class FtpClient:
             ChecksumMismatchError: if ``md5`` is given and the streamed archive differs.
         """
         extracted = 0
-        with self.open_stream(remote_path) as stream:
+        total = self.size(remote_path)
+        with (
+            byte_bar(remote_path.rsplit("/", 1)[-1], total=total) as progress,
+            self.open_stream(remote_path, progress.update) as stream,
+        ):
             with tarfile.open(fileobj=stream, mode="r|") as archive:  # type: ignore[call-overload]
                 for member in archive:
                     if not member.isfile() or not want(member.name):
@@ -186,8 +222,7 @@ class FtpClient:
                         while chunk := source.read(_CHUNK):
                             fh.write(chunk)
                     extracted += 1
-                    if extracted % 2000 == 0:
-                        logger.info("%s: %d files extracted", remote_path, extracted)
+                    progress.set_postfix(files=extracted, refresh=False)
                 # Drain trailing padding so the MD5 covers the complete archive.
                 while stream.read(_CHUNK):
                     pass

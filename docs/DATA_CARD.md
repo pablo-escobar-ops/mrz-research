@@ -38,8 +38,19 @@ MRZ-bearing subsets (from scanning every template):
 Known annotation defects (flagged via `flags.format_ok = false`, never silently fixed):
 - MIDV-2020 `aze_passport`: one template has a 43-character `mrz_line*`.
 - MIDV-LAIT `egy_passport_04`: `mrz_p1` has 43 characters.
-- Specimen MRZs often have invalid check digits (e.g. MIDV-500 `18_dza_passport`). This is
-  tracked in `flags.checks_ok`, and such rows are still used for training and evaluation.
+- Check digits are tracked in `flags.checks_ok`; rows that fail are still used for training and
+  evaluation. Measured: all MIDV-500 and all well-formed MIDV-2020 records pass.
+- **MIDV-LAIT `irq_passport_05` has a portrait template** with the MRZ rotated 90° CCW (vertical
+  `mrz_p*` rectangles), while its per-frame document quads are in the passport's natural
+  landscape orientation. Handled in `midvlait.parse_template` (`TemplateMrz.rotated_ccw`);
+  verified visually. It is the only LAIT template with vertical MRZ rectangles.
+- **MIDV-LAIT line quads drift on some documents.** The homography from a flat template can't
+  follow bent pages, and some document quads are loose. On `dza_passport_02/05`,
+  `pse_passport_05`, `egy_passport_01/03` and `tun_passport_04` the projected line box sits up
+  to ~0.7 line heights too high (crops show half of the next line), and `tun_passport_02` has
+  heavy glare. Zero-shot SVTRv2-T CER is > 10% on these documents vs. < 3% on most others.
+  This caps OCR-on-GT-crop scores on LAIT for any model. It is left as is (fixing it would mean
+  re-annotating) and should be kept in mind when comparing with the paper.
 - **MIDV-LAIT uses `0` as a placeholder for (almost) every check digit**, so 0 of 34
   well-formed documents pass the checks. Raw-OCR evaluation is unaffected, but LAIT **cannot**
   be used to evaluate checksum-aware post-processing (future work).
@@ -58,6 +69,17 @@ Raw archives are too big for Drive (MIDV-2020 is 123 GB in total, MIDV-500 33 GB
 
 | Dataset | Paper: images w/ MRZ | Paper: unique docs | Ours: images | Ours: docs | e2e-usable |
 |---|---|---|---|---|---|
-| MIDV-500 | 4,500 | 14 (?) | expected 4,500 | 15 | TBD (Colab run) |
-| MIDV-2020 | 28,949 | 400 | TBD (Colab run) | 400 | TBD |
-| MIDV-LAIT | garbled in PDF | — | **700** (verified locally) | **35** | **657** (20 malformed: `egy_passport_04`; 23 with a cut line) |
+| MIDV-500 | 4,500 | 14 (?) | **4,500** (all TD3 except 300 TD2 `deu_id_old`) | **15** | **3,828** (1,312 lines cut off) |
+| MIDV-2020 | 28,949 | 400 | **29,349** = 28,949 + 400 templates; train 24,955 / val 4,394 | **400** (340 / 60) | **27,353** (67 malformed: the 43-char `aze` line) |
+| MIDV-LAIT | garbled in PDF | — | **700** | **35** | **657** (20 malformed: `egy_passport_04`; 23 with a cut line) |
+
+Counts are from notebook 01 on Colab (2026-10-20). MIDV-2020 matches the paper exactly once the
+400 template images are excluded (photo 400 + scan_upright 400 + scan_rotated 400 + clip frames
+27,749). The QA overlays were checked for every capture type, including `scan_rotated` (also
+upside down) and clips: the quads are correct.
+
+### OCR line-crop caches (notebook 02, `configs/ocr/crops.yaml`)
+Every line of a well-formed record is rectified once (40 px line height, 1.0/0.6 line heights of
+context) into `MyDrive/mrz/data/crops/<dataset>.tar`. That's about 31 KB per line, ~1.3 GB for
+MIDV-2020. Cut-off lines are cached but flagged, and are excluded from OCR training and
+evaluation as in the paper.

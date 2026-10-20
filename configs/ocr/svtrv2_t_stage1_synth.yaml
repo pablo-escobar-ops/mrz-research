@@ -1,0 +1,11 @@
+# Stage 1: OpenOCR pretrained (English) -> Syn-MRZ only. Validated on real MIDV-2020 val crops.
+extends: base.yaml
+name: ocr_svtrv2_t_stage1_synth
+init:
+  openocr: true
+optim:
+  lr: 3.0e-4
+max_steps: 15000           # ~1M synthetic lines at batch 64
+eval_every: 1000
+data:
+  synth_fraction: 1.0

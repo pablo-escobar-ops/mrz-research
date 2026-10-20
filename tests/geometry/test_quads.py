@@ -6,9 +6,12 @@ from mrz.geometry.quads import (
     homography,
     image_quad,
     is_inside,
+    line_block,
+    order_lines,
     project,
     rasterize,
     rect_to_quad,
+    rect_to_quad_ccw,
     scale,
     union_rect,
 )
@@ -60,3 +63,17 @@ def test_rasterize() -> None:
     assert mask.dtype == np.uint8
     assert mask[3, 3] == 255
     assert mask[0, 0] == 0
+
+
+def test_line_block_matches_union_rect_for_horizontal_lines() -> None:
+    quads = [rect_to_quad(10, 100, 500, 20), rect_to_quad(12, 140, 498, 20)]
+    np.testing.assert_allclose(line_block(quads, pad=5), union_rect(quads, pad_y=5), atol=1e-9)
+
+
+def test_vertical_lines_read_bottom_to_top() -> None:
+    first, second = rect_to_quad_ccw(100, 50, 40, 900), rect_to_quad_ccw(160, 50, 40, 900)
+    np.testing.assert_allclose(first[0], [100, 950])  # text top-left = rect bottom-left
+    assert order_lines([second, first]) == [1, 0]  # left line comes first (it is "on top")
+    block = line_block([first, second], pad=10)
+    # Reading frame: along = up (-y), down = +x; padding widens the block horizontally.
+    np.testing.assert_allclose(block, [[90, 950], [90, 50], [210, 50], [210, 950]], atol=1e-9)

@@ -23,7 +23,10 @@ Tick the boxes as work lands. A phase is done when its exit criteria are met.
 - [x] `notebooks/_bootstrap.md` (canonical first cell) + `notebooks/00_environment_check.ipynb`.
 - [x] Push the repo to a private Git remote that the Colab runtime can clone from
       (`pablo-escobar-ops/mrz-research`, private; header-auth clone verified).
-- [ ] Run `00_environment_check.ipynb` on a Colab T4 via VS Code (needs the user's token + Drive).
+- [x] Run `00_environment_check.ipynb` on Colab via VS Code (2026-10-20, CPU runtime: Python
+      3.13.16, torch 2.11.0, timm 1.0.30, smp 0.5.0, numpy 2.1.3, OpenCV 5.0.0). The GPU matmul
+      check is still pending, and happens implicitly in notebook 03 on a T4.
+- [x] tqdm progress bars on every long-running function (`mrz.utils.progress`).
 
 **Exit:** local `ruff`, `mypy` and `pytest` are green. The environment-check notebook runs
 end-to-end on a remote Colab runtime.
@@ -57,12 +60,15 @@ end-to-end on a remote Colab runtime.
       OCR.
 - [x] Document-level train/val split of MIDV-2020 + leakage check.
 - [x] `notebooks/01_prepare_data.ipynb`: download/restore → manifests → Drive, plus visual QA.
-- [ ] Run 01 on Colab, fill in the DATA_CARD counts table, and check the QA overlays (especially
-      `scan_rotated` and clips).
-- [ ] MIDV-2020 near-duplicate frame sub-sampling for OCR/E2E (NOT IN PAPER → DEVIATIONS).
-      This is done in Phase 5 as a manifest view.
-- [ ] Processed shards (detector images + masks; rectified OCR line crops). Built in Phases
-      5/6 next to their datasets/transforms, so the formats match the loaders.
+- [x] Run 01 on Colab, fill in the DATA_CARD counts table, and check the QA overlays. MIDV-2020
+      has 28,949 non-template images (= paper), MIDV-500 has 4,500 (= paper). Overlays are correct
+      for all capture types.
+- [x] MIDV-LAIT fixes found through OCR error analysis: the rotated `irq_passport_05` template
+      is handled. Line-quad drift on ~7 LAIT documents is documented in DATA_CARD (not fixable).
+- [x] MIDV-2020 near-duplicate frame sub-sampling: available as `clip_frame_stride` on crop
+      sources (default 1 = all frames; DEVIATIONS #15).
+- [x] OCR line-crop caches (`mrz.ocr.crops`, notebook 02).
+- [ ] Detector shards (images + masks), built in Phase 6.
 
 **Exit:** manifests built, counts compared against Table I, and the QA notebook shows correct
 overlays.
@@ -75,10 +81,9 @@ overlays.
       `mrz.synth.fonts.ensure_ocrb`, not vendored) with per-glyph jitter, spacing variation,
       baseline wave, bleed/thinning, gradients/texture/colour casts, rotation/shear, blur, motion
       blur, sensor noise, down/up-scaling, JPEG, and imprecise vertical crops.
-- [ ] **Licence decision (user):** the OCR-B notice says "free non-commercial use"; the CTAN
-      package says "without limitation". It is used for training images only.
-- [ ] Torch `IterableDataset` wrapper with per-worker seeding. Built in Phase 5 together with
-      the OCR preprocessing.
+- [x] **Licence decision (user, 2026-10-20):** acceptable. The font is used to render training
+      images only and is never shipped with the app.
+- [x] Torch `IterableDataset` wrapper with per-worker seeding (`mrz.ocr.data.SynthDataset`).
 
 **Exit:** the gallery looks MRZ-like and every label validates (verified: 2,000/2,000 valid).
 Throughput is 204 lines/s per CPU worker (after a 5× optimisation). The original "≥ 2k/s"
@@ -93,12 +98,19 @@ pre-render a shard cache on a CPU-only runtime (Phase 5).
       `Topdu/OpenOCR/configs/rec/svtrv2/readme.md`; fetch them with `gdown` on Colab. The
       first-stage config is `svtrv2_rctc.yml`. **Start with SVTRv2-T** (mobile); fall back to
       S only if T misses the accuracy target.
-- [ ] Vendor the minimal model code with attribution (check the OpenOCR licence file).
-- [ ] CTC codec (pure NumPy greedy decode) and preprocessing (resize to height 48, aspect-preserving
+- [x] Vendor the minimal model code with attribution (`mrz.ocr.svtrv2`, Apache-2.0,
+      `third_party/OpenOCR-LICENSE`). Verified against the real SVTRv2-T checkpoint: every tensor
+      loads. Zero-shot (no MRZ training, 48 px input) it reads 45.4% of MIDV-LAIT GT lines
+      exactly, with 12.1% CER.
+- [x] CTC codec (pure NumPy greedy decode) and preprocessing (resize to height 48, aspect-preserving
       right pad to 1024), shared by training, eval and the mobile reference.
-- [ ] Training loop: AdamW, AMP, grad accumulation, resumable, best-checkpoint by val line accuracy.
-- [ ] Stage 1: Syn-MRZ pretraining. Stage 2: fine-tune on MIDV-2020 train crops.
-- [ ] Evaluate on GT crops of MIDV-500 / MIDV-LAIT.
+- [x] Training loop (`mrz.ocr.train`): AdamW, AMP, grad accumulation, OneCycle, resumable
+      (tested with a simulated disconnect), best checkpoint by val line accuracy, TensorBoard.
+- [x] Configs `configs/ocr/svtrv2_t_stage{1_synth,2_midv2020}.yaml` and notebooks 02 (crops,
+      CPU) and 03 (training + test, T4).
+- [ ] Run notebook 02 (CPU), then 03 (T4): stage 1 Syn-MRZ, stage 2 MIDV-2020.
+- [ ] Evaluate on GT crops of MIDV-500 / MIDV-LAIT (`evaluate_checkpoint`; the notebook prints
+      the gap to the paper).
 
 **Exit:** Stage 2 reaches roughly the paper's reference (MIDV-500 line accuracy ≈ 76.8%, CER
 ≈ 1.6%; MIDV-LAIT ≈ 76.1% / 1.5%), or a written gap analysis.

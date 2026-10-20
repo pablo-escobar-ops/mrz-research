@@ -19,25 +19,52 @@ from mrz.data.schema import (
     QuadT,
     RecordFlags,
 )
-from mrz.geometry.quads import Quad, as_quad, homography, image_quad, is_inside, project, union_rect
+from mrz.geometry.quads import (
+    Quad,
+    as_quad,
+    homography,
+    image_quad,
+    is_inside,
+    line_block,
+    project,
+    rect_to_quad_ccw,
+)
+from mrz.geometry.rectify import quad_size
 
-# Vertical padding of the MRZ block around its lines, as a fraction of the mean line height.
+# Padding of the MRZ block above/below its lines, as a fraction of the mean line height.
 # NOT IN PAPER: the paper does not define the extent of the segmentation target.
 DEFAULT_BLOCK_PAD_RATIO = 0.35
 
 
 @dataclass(frozen=True, slots=True)
 class TemplateMrz:
-    """MRZ lines of one document in template (ideal, rectified) coordinates."""
+    """MRZ lines of one document in template (ideal, rectified) coordinates.
+
+    Attributes:
+        width: Template image width.
+        height: Template image height.
+        texts: MRZ lines, top to bottom.
+        quads: Line quads in template pixels, in reading order.
+        rotated_ccw: The template image shows the document rotated 90 degrees
+            counter-clockwise (portrait scan of a landscape page). Per-image document quads are
+            in the document's natural orientation, so the template corners are re-ordered.
+    """
 
     width: float
     height: float
     texts: tuple[str, ...]
     quads: tuple[Quad, ...]
+    rotated_ccw: bool = False
 
     def __post_init__(self) -> None:
         if len(self.texts) != len(self.quads) or not self.texts:
             raise ValueError("a template needs at least one line and one quad per line")
+
+    def corners(self) -> Quad:
+        """Template image corners ordered TL, TR, BR, BL in the document's natural frame."""
+        if self.rotated_ccw:
+            return rect_to_quad_ccw(0.0, 0.0, self.width, self.height)
+        return image_quad(self.width, self.height)
 
 
 def _to_tuple(quad: Quad) -> QuadT:
@@ -71,10 +98,10 @@ def build_record(
 ) -> ManifestRecord:
     """Project a template MRZ annotation into an image and assemble its manifest row."""
     doc = as_quad(doc_quad)
-    matrix = homography(image_quad(template.width, template.height), doc)
+    matrix = homography(template.corners(), doc)
 
-    line_heights = [float(q[:, 1].max() - q[:, 1].min()) for q in template.quads]
-    block_tpl = union_rect(template.quads, pad_y=block_pad_ratio * float(np.mean(line_heights)))
+    line_heights = [quad_size(q)[1] for q in template.quads]
+    block_tpl = line_block(template.quads, pad=block_pad_ratio * float(np.mean(line_heights)))
 
     lines = []
     for text, quad in zip(template.texts, template.quads, strict=True):

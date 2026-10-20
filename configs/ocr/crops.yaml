@@ -1,0 +1,6 @@
+# Line-crop cache for OCR (mrz.ocr.crops.CropCacheConfig). NOT IN PAPER: storage geometry only.
+line_height: 40      # tight line height in cache px; the 48 px input then never upsamples text
+pad_x: 1.0           # stored context left/right (line heights): room for window augmentation
+pad_y: 0.6           # stored context above/below
+jpeg_quality: 90
+workers: 8
