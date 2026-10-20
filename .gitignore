@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Data and artefacts: never committed (see CLAUDE.md, data handling rules)
+data/
+runs/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.npz
+*.parquet
+*.tar
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Reference paper (third-party, 3 MB): kept locally, not versioned
+*.pdf
