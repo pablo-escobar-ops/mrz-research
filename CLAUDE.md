@@ -41,7 +41,7 @@ full image -> (1) MRZ detection: binary segmentation -> mask
 | Execution | Training and eval run in **`.ipynb` notebooks on a remote Colab runtime** (Kaggle is the fallback). **All logic lives in `src/mrz/` and is imported by the notebook.** Notebooks contain only setup, config and calls. |
 | Private data | **Never leaves the premises.** It is never uploaded to Colab, Kaggle, Drive or any cloud. It is a deferred phase. |
 | Tracking | Run directories + TensorBoard. No SaaS trackers. |
-| Python | Local **3.10.11** (`C:\Users\escob\AppData\Local\Programs\Python\Python310`). Colab runs 3.11/3.12, so write for `>=3.10` and avoid 3.11+-only features (`typing.Self`, `tomllib`, `StrEnum`, `ExceptionGroup`). |
+| Python | Local **3.10.11** (`C:\Users\escob\AppData\Local\Programs\Python\Python310`). **Colab runs Python 3.13** (observed 2026-10). Write for `>=3.10` and avoid 3.11+-only features (`typing.Self`, `tomllib`, `StrEnum`, `ExceptionGroup`). Check that new dependencies ship 3.13 wheels, and avoid modules removed in 3.12/3.13 (`imp`, `distutils`, `cgi`, …). |
 
 ## Repository layout
 
@@ -89,10 +89,13 @@ git -c credential.helper= -c "credential.helper=!gh auth git-credential" push
 
 ## Notebook workflow (remote Colab runtime)
 
-- The notebook file lives in this repo but its kernel runs on the Colab VM, so the package must
-  be installed **on the VM**. The first cell of every notebook is the standard bootstrap: clone
-  or pull the repo, `pip install -e .`, and `%autoreload 2`. Copy it verbatim from
-  `notebooks/_bootstrap.md`.
+- The notebook file lives in this repo but its kernel runs on the Colab VM (driven from VS Code
+  via the Colab extension), so the package must be installed **on the VM**. Every notebook
+  starts with a `drive.mount` cell, then the standard bootstrap cell: clone or pull the repo,
+  `pip install -e .`, and drop cached `mrz` modules for hot reload. Copy it verbatim from
+  `notebooks/_bootstrap.md`. **Do not use `%autoreload`**: it is broken on Colab's Python 3.13.
+- Notebook outputs are never committed. Strip them before committing (nbstripout), because
+  they can contain data samples.
 - Code changes reach Colab through git: edit locally → push → re-run the bootstrap cell
   (it pulls).
 - Notebooks call public functions such as `mrz.ocr.train.train(cfg)` or

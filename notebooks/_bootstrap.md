@@ -7,8 +7,9 @@ Every notebook in this folder starts with the cell below, **copied verbatim**. I
 2. `pip install -e ".[train]"` (torch is already on Colab and is not reinstalled),
 3. puts `src/` on `sys.path` (an editable install in a live kernel is otherwise only visible
    after a restart),
-4. enables `autoreload`, so re-running the cell after a `git push` picks up code changes without
-   restarting the kernel.
+4. drops cached `mrz` modules, so re-running the cell after a `git push` picks up code changes
+   without restarting the kernel. (`%autoreload` is not used: it is broken on Colab's
+   Python 3.13.)
 
 ## One-time setup
 
@@ -29,8 +30,9 @@ The token is sent as an HTTP header and is **not** written into `.git/config` on
 ## Per-session steps when using VS Code + the Colab extension
 
 1. Select a Colab kernel (T4 GPU).
-2. Run the command **"Colab: Mount Google Drive to Server..."** and execute the cell it inserts.
-   Inside VS Code, `drive.mount()` called from our code may not complete its auth flow.
+2. Run the notebook's first cell, `drive.mount('/content/drive')`. This was verified to work
+   from VS Code. If it ever stops working, use the command **"Colab: Mount Google Drive to
+   Server..."** instead.
 3. Run the bootstrap cell.
 
 ## The cell
@@ -42,7 +44,16 @@ BRANCH = "main"
 REPO_DIR = "/content/mrz-research"
 TOKEN_FILE = "/content/drive/MyDrive/mrz/secrets/github_token"
 
-import base64, getpass, os, subprocess, sys
+import base64, getpass, importlib, os, subprocess, sys
+
+def _run(cmd, label):
+    # Colab doesn't stream subprocess output into the notebook, so capture and print it.
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    output = (result.stdout + result.stderr).strip()
+    if result.returncode:
+        raise RuntimeError(f"{label} failed (exit {result.returncode}):\n{output[-3000:]}")
+    if output:
+        print(output[-1500:])
 
 def _github_token():
     if os.environ.get("GITHUB_TOKEN"):
@@ -59,20 +70,28 @@ def _github_token():
 def _git(*args):
     os.environ["GITHUB_TOKEN"] = token = _github_token()
     basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    subprocess.run(["git", "-c", f"http.extraHeader=Authorization: Basic {basic}", *args], check=True)
+    _run(["git", "-c", f"http.extraHeader=Authorization: Basic {basic}", *args], "git")
 
 if os.path.isdir(f"{REPO_DIR}/.git"):
     _git("-C", REPO_DIR, "pull", "--ff-only")
 else:
     _git("clone", "--branch", BRANCH, REPO_URL, REPO_DIR)
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", f"{REPO_DIR}[train]"], check=True)
+_run([sys.executable, "-m", "pip", "install", "-q", "-e", f"{REPO_DIR}[train]"], "pip install")
 if f"{REPO_DIR}/src" not in sys.path:
     sys.path.insert(0, f"{REPO_DIR}/src")
-subprocess.run(["git", "-C", REPO_DIR, "log", "-1", "--oneline"], check=True)
 
-%load_ext autoreload
-%autoreload 2
+# Hot reload without %autoreload (broken on Colab's Python 3.13: IPython's autoreload imports
+# the removed `imp` module). Dropping cached mrz modules makes the next import load the pulled code.
+for _name in [m for m in sys.modules if m == "mrz" or m.startswith("mrz.")]:
+    del sys.modules[_name]
+importlib.invalidate_caches()
+import mrz
+_run(["git", "-C", REPO_DIR, "log", "-1", "--oneline"], "git log")
+print(f"mrz {mrz.__version__} from {mrz.__file__} | Python {sys.version.split()[0]}")
 ```
+
+Objects created before a re-run (models, configs) keep their old code. Re-create them after
+re-running the bootstrap.
 
 After the bootstrap, a notebook only does:
 
