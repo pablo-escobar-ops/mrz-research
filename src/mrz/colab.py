@@ -130,6 +130,20 @@ def stage_to_local(source: Path, destination: Path) -> Path:
     return destination
 
 
+def show(image_bgr: Any, max_width: int = 1400) -> None:
+    """Display a BGR image inline in a notebook (no matplotlib needed)."""
+    import cv2
+    from IPython.display import Image, display
+
+    if image_bgr.shape[1] > max_width:
+        factor = max_width / image_bgr.shape[1]
+        image_bgr = cv2.resize(image_bgr, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)
+    ok, encoded = cv2.imencode(".jpg", image_bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    if not ok:
+        raise ValueError("could not encode image for display")
+    display(Image(data=encoded.tobytes()))
+
+
 def environment_report() -> dict[str, Any]:
     """Environment summary for the top of a notebook: Python, packages, GPU, disk."""
     info = environment_info()

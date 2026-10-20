@@ -1,0 +1,36 @@
+# Syn-MRZ generator (Phase 4). Paper, Sec. II-D: OCR-B lines with character jitter, spacing
+# variation, blur, bleed, rescaling and JPEG compression. All magnitudes: NOT IN PAPER.
+format_weights:   # TD3 dominates the public sets; TD1 matters for ID cards / the private domain
+  TD3: 0.45
+  TD1: 0.30
+  TD2: 0.15
+  MRVA: 0.05
+  MRVB: 0.05
+render:
+  font_size: [28, 56]
+  char_spacing: [-0.04, 0.12]
+  char_jitter_x: [0.0, 0.04]
+  char_jitter_y: [0.0, 0.05]
+  baseline_wave: [0.0, 0.03]
+  p_bleed: 0.35
+  p_thin: 0.2
+  ink_value: [0.0, 90.0]
+  paper_value: [150.0, 255.0]
+  p_color_cast: 0.6
+  color_cast: 25.0
+  p_gradient: 0.5
+  gradient_strength: [0.0, 60.0]
+  texture_noise: [0.0, 18.0]
+  rotation_deg: [-1.5, 1.5]
+  shear: [-0.08, 0.08]
+  margin_y: [-0.08, 0.55]
+  margin_x: [0.0, 0.6]
+  p_gaussian_blur: 0.5
+  blur_sigma: [0.3, 1.8]
+  p_motion_blur: 0.25
+  motion_blur_len: [3, 9]
+  p_downscale: 0.6
+  downscale: [0.3, 0.9]
+  sensor_noise: [0.0, 8.0]
+  p_jpeg: 0.7
+  jpeg_quality: [25, 95]

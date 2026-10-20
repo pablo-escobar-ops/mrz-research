@@ -16,6 +16,7 @@ dependencies = [
     "pyyaml>=6.0",
     "rapidfuzz>=3.5",
     "scipy>=1.10",
+    "pillow>=10.0",
 ]
 
 [project.optional-dependencies]
@@ -84,7 +85,7 @@ module = ["mrz.core.*", "mrz.eval.*", "mrz.geometry.*"]
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["cv2.*", "scipy.*", "torch.*", "google.*", "rapidfuzz.*"]
+module = ["cv2.*", "scipy.*", "torch.*", "google.*", "rapidfuzz.*", "IPython.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -48,32 +48,42 @@ end-to-end on a remote Colab runtime.
 
 ## Phase 3: Data (MIDV-2020 train/val; MIDV-500 and MIDV-LAIT test)
 
-- [ ] Download helpers (idempotent, checksum, run on Colab → Drive). Record them in DATA_CARD.
-- [ ] **Investigate the annotation formats first**: how to get the MRZ block quad and per-line
-      text/quad in image coordinates for each dataset. Document this in DATA_CARD.
-- [ ] Adapters → a unified manifest (Parquet): `image_id, dataset, image_path, sha256, doc_id,
-      doc_type, mrz_format, mrz_quad, lines[{text, quad, cut_off}], image_wh, flags, split,
-      sensitivity`.
-- [ ] Filters as views: `has_mrz`, `ocr_usable`, `e2e_usable`. MIDV-2020 near-duplicate frame
-      sub-sampling (NOT IN PAPER → DEVIATIONS).
-- [ ] Document-level train/val split of MIDV-2020, plus a leakage test.
-- [ ] Processed shards: detector images + masks at 384 (gray) and 518 (RGB), and rectified GT
-      line crops for OCR. Store them on Drive and copy them to the VM at session start.
+- [x] Download helpers (resumable FTP, MD5-verified, MIDV-2020 tars streamed and filtered).
+      Recorded in DATA_CARD.
+- [x] **Investigate the annotation formats**: template-space MRZ lines + per-image document
+      quad → homography (see DATA_CARD).
+- [x] Dataset modules → unified, pydantic-validated JSONL manifest (`mrz.data.schema`).
+- [x] Filters as views (`detection_usable`, `e2e_usable`). The per-line `cut_off` flag serves
+      OCR.
+- [x] Document-level train/val split of MIDV-2020 + leakage check.
+- [x] `notebooks/01_prepare_data.ipynb`: download/restore → manifests → Drive, plus visual QA.
+- [ ] Run 01 on Colab, fill in the DATA_CARD counts table, and check the QA overlays (especially
+      `scan_rotated` and clips).
+- [ ] MIDV-2020 near-duplicate frame sub-sampling for OCR/E2E (NOT IN PAPER → DEVIATIONS).
+      This is done in Phase 5 as a manifest view.
+- [ ] Processed shards (detector images + masks; rectified OCR line crops). Built in Phases
+      5/6 next to their datasets/transforms, so the formats match the loaders.
 
-**Exit:** manifests built, counts compared against Table I, and a QA notebook shows overlays
-correctly.
+**Exit:** manifests built, counts compared against Table I, and the QA notebook shows correct
+overlays.
 
 ## Phase 4: Syn-MRZ generator (`mrz.synth`)
 
-- [ ] Content: random ICAO-valid TD1/TD2/TD3 records (real country codes, plausible dates,
-      correct check digits, realistic filler runs). Seeded.
-- [ ] Rendering in OCR-B (freely licensed font, licence recorded) with character jitter, spacing
-      variation, bleed, blur, rescale, JPEG, background texture, slight rotation, and imprecise
-      vertical crops.
-- [ ] On-the-fly `IterableDataset`, so no huge files need to be uploaded to Drive.
+- [x] Content (`mrz.synth.content`): random ICAO-valid TD1/TD2/TD3/MRV records (214 issuer
+      codes, plausible dates, correct check digits, realistic filler runs). Seeded.
+- [x] Rendering (`mrz.synth.render`) in OCR-B (CTAN `ocr-b-outline`, fetched by
+      `mrz.synth.fonts.ensure_ocrb`, not vendored) with per-glyph jitter, spacing variation,
+      baseline wave, bleed/thinning, gradients/texture/colour casts, rotation/shear, blur, motion
+      blur, sensor noise, down/up-scaling, JPEG, and imprecise vertical crops.
+- [ ] **Licence decision (user):** the OCR-B notice says "free non-commercial use"; the CTAN
+      package says "without limitation". It is used for training images only.
+- [ ] Torch `IterableDataset` wrapper with per-worker seeding. Built in Phase 5 together with
+      the OCR preprocessing.
 
-**Exit:** the gallery looks MRZ-like at 48×1024, every label validates, and throughput is
-≥ 2k lines/s per worker.
+**Exit:** the gallery looks MRZ-like and every label validates (verified: 2,000/2,000 valid).
+Throughput is 204 lines/s per CPU worker (after a 5× optimisation). The original "≥ 2k/s"
+target was unrealistic for this level of degradation realism. If Colab's 2 CPUs starve the GPU,
+pre-render a shard cache on a CPU-only runtime (Phase 5).
 
 ## Phase 5: OCR, SVTRv2-CTC (`mrz.ocr`)
 

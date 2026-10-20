@@ -1,0 +1,67 @@
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from mrz.data.datasets.common import looks_like_mrz_line
+from mrz.data.datasets.midv2020 import _wanted
+from mrz.data.ftp import _safe_join, parse_md5_list
+from mrz.data.imageio import decode_to_jpeg, image_size
+
+
+@pytest.mark.parametrize("ext", [".jpg", ".png", ".tif"])
+def test_image_size_from_header(tmp_path: Path, ext: str) -> None:
+    path = tmp_path / f"img{ext}"
+    cv2.imwrite(str(path), np.zeros((37, 81, 3), dtype=np.uint8))
+    assert image_size(path) == (81, 37)
+
+
+def test_image_size_progressive_jpeg(tmp_path: Path) -> None:
+    path = tmp_path / "p.jpg"
+    cv2.imwrite(str(path), np.zeros((20, 30, 3), np.uint8), [cv2.IMWRITE_JPEG_PROGRESSIVE, 1])
+    assert image_size(path) == (30, 20)
+
+
+def test_decode_to_jpeg() -> None:
+    ok, png = cv2.imencode(".png", np.full((10, 12, 3), 128, np.uint8))
+    assert ok
+    jpeg, width, height = decode_to_jpeg(png.tobytes())
+    assert (width, height) == (12, 10)
+    assert jpeg[:2] == b"\xff\xd8"
+    with pytest.raises(ValueError):
+        decode_to_jpeg(b"not an image")
+
+
+def test_parse_md5_list() -> None:
+    text = (
+        "752dc7770ef555d4e16273045c2f1726  clips.tar\n"
+        "ABCDEF0123456789abcdef0123456789 *dataset/x.zip\n\n"
+    )
+    assert parse_md5_list(text) == {
+        "clips.tar": "752dc7770ef555d4e16273045c2f1726",
+        "x.zip": "abcdef0123456789abcdef0123456789",
+    }
+
+
+def test_safe_join_refuses_traversal(tmp_path: Path) -> None:
+    assert _safe_join(tmp_path, "images/a/00.jpg") == (tmp_path / "images/a/00.jpg").resolve()
+    with pytest.raises(ValueError):
+        _safe_join(tmp_path, "../evil.txt")
+
+
+def test_midv2020_member_filter() -> None:
+    want = _wanted(("aze_passport",))
+    assert want("annotations/aze_passport.json")
+    assert want("annotations/aze_passport/05.json")
+    assert want("images/aze_passport/05/000001.jpg")
+    assert not want("images/alb_id/05.jpg")
+    assert not want("annotations/alb_id.json")
+    assert not want("video/aze_passport/05.mp4")
+
+
+def test_looks_like_mrz_line() -> None:
+    assert looks_like_mrz_line("P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<")
+    assert not looks_like_mrz_line("ERIKSSON")
+    assert not looks_like_mrz_line("AB<CD")
+    assert not looks_like_mrz_line("p<utoeriksson<<anna<maria<<<<<<<<<<<<<<<<<<<")

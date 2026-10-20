@@ -1,0 +1,7 @@
+# Dataset preparation (Phase 3). Benchmark protocol: train/val on MIDV-2020, test on
+# MIDV-500 and MIDV-LAIT (the paper's Experiment 2).
+datasets: [midvlait, midv500, midv2020]
+train_datasets: [midv2020]
+val_fraction: 0.15   # NOT IN PAPER: share of MIDV-2020 documents held out for checkpoint selection
+split_seed: 0
+midv2020_parts: [templates, photo, scan_upright, scan_rotated, clips]

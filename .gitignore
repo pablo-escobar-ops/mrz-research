@@ -10,8 +10,8 @@ __pycache__/
 htmlcov/
 
 # Data and artefacts: never committed (see CLAUDE.md, data handling rules)
-data/
-runs/
+/data/
+/runs/
 *.pt
 *.pth
 *.ckpt
