@@ -9,12 +9,16 @@ One function, ``train``, runs one stage from a YAML config (``configs/ocr/*.yaml
 * batches are drawn from Syn-MRZ with probability ``data.synth_fraction`` and from cached real
   crops otherwise;
 * periodic validation on real crops; ``best.pt`` by line accuracy on the first validation set;
-  ``last.pt`` (full state) for resuming after a Colab disconnect.
+  ``last.pt`` (full state) for resuming after a Colab disconnect;
+* throughput logging: steps/s and the share of wall time spent waiting for batches
+  (``perf/*`` in TensorBoard, ``data`` on the progress bar). A high data share means the CPU
+  workers, not the GPU, limit the speed.
 
 Unspecified in the paper (all NOT IN PAPER): batch size, LR, schedule, step counts,
 augmentation, synthetic/real mixing.
 """
 
+import time
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -30,7 +34,7 @@ from torch.utils.tensorboard import SummaryWriter
 from mrz.ocr import crops as crop_cache
 from mrz.ocr.augment import CropAugConfig, WindowConfig
 from mrz.ocr.codec import CtcCodec
-from mrz.ocr.data import Batch, Collate, CropDataset, SynthDataset
+from mrz.ocr.data import Batch, Collate, CropDataset, SynthDataset, worker_init
 from mrz.ocr.evaluate import evaluate_crops, write_predictions
 from mrz.ocr.model import MrzRecognizer, OcrModelConfig, build_model, load_pretrained
 from mrz.ocr.preprocess import OcrInputSpec
@@ -175,6 +179,7 @@ def _batches(cfg: OcrTrainConfig, paths: TrainPaths, codec: CtcCodec) -> Iterato
             batch_size=cfg.batch_size,
             num_workers=cfg.data.synth_workers,
             collate_fn=collate,
+            worker_init_fn=worker_init,
             pin_memory=torch.cuda.is_available(),
             persistent_workers=cfg.data.synth_workers > 0,
             prefetch_factor=4 if cfg.data.synth_workers > 0 else None,
@@ -194,6 +199,7 @@ def _batches(cfg: OcrTrainConfig, paths: TrainPaths, codec: CtcCodec) -> Iterato
             drop_last=True,
             num_workers=cfg.data.real_workers,
             collate_fn=collate,
+            worker_init_fn=worker_init,
             pin_memory=torch.cuda.is_available(),
             persistent_workers=cfg.data.real_workers > 0,
         )
@@ -256,6 +262,7 @@ def train(cfg: OcrTrainConfig, paths: TrainPaths, resume: bool = True) -> RunCon
     seed_everything(cfg.seed)
     run, resumed = start_run(paths.runs_root, cfg.name, cfg, resume=resume)
     device = get_device()
+    torch.backends.cudnn.benchmark = True  # fixed input size: autotune the conv kernels once
     codec = CtcCodec()
     spec = OcrInputSpec(cfg.input_height, cfg.input_width)
 
@@ -354,12 +361,15 @@ def train(cfg: OcrTrainConfig, paths: TrainPaths, resume: bool = True) -> RunCon
         validate()  # zero-shot reference point
     with bar("train", total=cfg.max_steps, unit="step") as progress:
         progress.update(step)
-        running = 0.0
+        running = torch.zeros((), device=device)  # summed on device: no sync per step
+        data_wait, window_start = 0.0, time.perf_counter()
         while step < cfg.max_steps:
             optimizer.zero_grad(set_to_none=True)
             for _ in range(cfg.grad_accum):
+                fetch_start = time.perf_counter()
                 batch = next(batches)
-                images = batch.images.to(device, non_blocking=True)
+                data_wait += time.perf_counter() - fetch_start
+                images = batch.model_input(device)
                 with torch.autocast(device.type, dtype=torch.float16, enabled=use_amp):
                     logits = model(images)
                 log_probs = logits.float().log_softmax(-1).permute(1, 0, 2)  # (T, B, C)
@@ -371,7 +381,7 @@ def train(cfg: OcrTrainConfig, paths: TrainPaths, resume: bool = True) -> RunCon
                     batch.target_lengths.to(device),
                 )
                 scaler.scale(loss / cfg.grad_accum).backward()
-                running += loss.item() / cfg.grad_accum
+                running += loss.detach() / cfg.grad_accum
             scaler.unscale_(optimizer)
             nn.utils.clip_grad_norm_(model.parameters(), cfg.optim.grad_clip)
             scaler.step(optimizer)
@@ -381,15 +391,29 @@ def train(cfg: OcrTrainConfig, paths: TrainPaths, resume: bool = True) -> RunCon
             progress.update(1)
 
             if step % cfg.log_every == 0:
-                avg = running / cfg.log_every
-                running = 0.0
+                avg = running.item() / cfg.log_every
+                running.zero_()
+                elapsed = time.perf_counter() - window_start
+                steps_per_sec, data_share = cfg.log_every / elapsed, data_wait / elapsed
                 writer.add_scalar("train/loss", avg, step)
                 writer.add_scalar("train/lr", scheduler.get_last_lr()[0], step)
-                progress.set_postfix(loss=f"{avg:.4f}", refresh=False)
+                writer.add_scalar("perf/steps_per_sec", steps_per_sec, step)
+                writer.add_scalar("perf/data_wait_fraction", data_share, step)
+                progress.set_postfix(loss=f"{avg:.4f}", data=f"{data_share:.0%}", refresh=False)
+                if step % cfg.eval_every == 0:
+                    logger.info(
+                        "step %d | loss %.4f | %.2f steps/s, %.0f%% of the time waiting for data",
+                        step,
+                        avg,
+                        steps_per_sec,
+                        100 * data_share,
+                    )
             if step % cfg.eval_every == 0 or step == cfg.max_steps:
                 validate()
             if step % cfg.checkpoint_every == 0 or step == cfg.max_steps:
                 save_last()
+            if step % cfg.log_every == 0:  # validation and saving are not training throughput
+                data_wait, window_start = 0.0, time.perf_counter()
     writer.close()
     logger.info("finished %s: best line accuracy %.4f", run.root, best)
     return run

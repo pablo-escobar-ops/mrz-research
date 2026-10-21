@@ -50,6 +50,27 @@ def resize_line(
     )
 
 
+def pad_line(
+    image_rgb: npt.NDArray[np.uint8], spec: OcrInputSpec = DEFAULT_SPEC
+) -> tuple[npt.NDArray[np.uint8], int]:
+    """Resize and right-pad one line image, still as uint8 (``to_input`` minus normalisation).
+
+    Training batches stay uint8 until they reach the GPU (4x less data to copy than float32);
+    ``mrz.ocr.data.Batch.model_input`` then applies the normalisation of ``to_input``.
+
+    Args:
+        image_rgb: ``(H, W, 3)`` uint8 RGB line image.
+        spec: Target input geometry.
+
+    Returns:
+        ``(3, spec.height, spec.width)`` uint8 (padding 0) and the content width in pixels.
+    """
+    resized = resize_line(image_rgb, spec)
+    out = np.zeros((3, spec.height, spec.width), dtype=np.uint8)
+    out[:, :, : resized.shape[1]] = resized.transpose(2, 0, 1)
+    return out, resized.shape[1]
+
+
 def to_input(
     image_rgb: npt.NDArray[np.uint8], spec: OcrInputSpec = DEFAULT_SPEC
 ) -> npt.NDArray[np.float32]:
@@ -62,9 +83,9 @@ def to_input(
     Returns:
         ``(3, spec.height, spec.width)`` float32 in ``[-1, 1]``, padding = 0.
     """
-    resized = resize_line(image_rgb, spec)
-    out = np.zeros((3, spec.height, spec.width), dtype=np.float32)
-    out[:, :, : resized.shape[1]] = resized.transpose(2, 0, 1).astype(np.float32) / 127.5 - 1.0
+    padded, width = pad_line(image_rgb, spec)
+    out = padded.astype(np.float32) / 127.5 - 1.0
+    out[:, :, width:] = 0.0
     return out
 
 

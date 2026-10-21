@@ -139,12 +139,19 @@ def _motion_kernel(length: int, angle: float) -> npt.NDArray[np.float32]:
 
 
 def _colorize(gray: npt.NDArray[np.float32], params: RenderParams, rng: np.random.Generator) -> RGB:
-    """Per-channel affine colour cast of a grayscale rendering (tints paper and ink alike)."""
+    """Per-channel affine colour cast of a grayscale rendering (tints paper and ink alike).
+
+    Applied as a 256-entry lookup table on the uint8 image: about 10x cheaper than float math
+    over every pixel, which matters on Colab's 2 vCPUs.
+    """
+    rgb = cv2.cvtColor(np.clip(gray, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2RGB)
     if rng.random() >= params.p_color_cast:
-        return np.asarray(cv2.cvtColor(np.clip(gray, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2RGB))
+        return np.asarray(rgb, np.uint8)
     gain = rng.uniform(0.85, 1.0, size=3).astype(np.float32)
     offset = rng.uniform(-params.color_cast, params.color_cast, size=3).astype(np.float32)
-    return np.clip(gray[..., None] * gain + offset, 0, 255).astype(np.uint8)
+    levels = np.arange(256, dtype=np.float32)[:, None]
+    lut = np.clip(levels * gain + offset, 0, 255).astype(np.uint8).reshape(256, 1, 3)
+    return np.asarray(cv2.LUT(rgb, lut), np.uint8)
 
 
 def render_line(text: str, font_path: Path, params: RenderParams, rng: np.random.Generator) -> RGB:

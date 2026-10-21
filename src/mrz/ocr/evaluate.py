@@ -18,7 +18,7 @@ from mrz.eval.text_metrics import TextMetrics, summarize
 from mrz.ocr.augment import WindowConfig
 from mrz.ocr.codec import CtcCodec, Decoded
 from mrz.ocr.crops import LineCrop, read_index, select_crops
-from mrz.ocr.data import Collate, CropDataset
+from mrz.ocr.data import Collate, CropDataset, worker_init
 from mrz.utils.logging import get_logger
 from mrz.utils.progress import track
 
@@ -53,7 +53,7 @@ def predict(
     use_amp = amp and device.type == "cuda"
     for batch in track(loader, desc, total=len(loader), unit="batch", leave=False):
         with torch.autocast(device.type, dtype=torch.float16, enabled=use_amp):
-            logits = model(batch.images.to(device, non_blocking=True))
+            logits = model(batch.model_input(device))
         results.extend(codec.decode(logits.float().softmax(-1).cpu().numpy()))
     model.train(was_training)
     return results
@@ -96,6 +96,7 @@ def evaluate_crops(
         shuffle=False,
         num_workers=num_workers,
         collate_fn=Collate(codec),
+        worker_init_fn=worker_init,
         pin_memory=device.type == "cuda",
     )
     decoded = predict(model, loader, device, codec, amp, desc)
