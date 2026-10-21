@@ -1,0 +1,4 @@
+# Detector image cache (mrz.detect.cache.DetCacheConfig). NOT IN PAPER: storage geometry only.
+max_side: 640        # longer side in cache px: above both model inputs (518, 384)
+jpeg_quality: 90
+workers: 8

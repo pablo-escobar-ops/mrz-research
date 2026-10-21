@@ -28,3 +28,13 @@ def test_rng_state_restores_streams() -> None:
     first = (random.random(), np.random.rand(), torch.rand(1).item())
     restore_rng_state(state)
     assert (random.random(), np.random.rand(), torch.rand(1).item()) == first
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_rng_state_restores_from_a_checkpoint_loaded_onto_the_gpu(tmp_path: Path) -> None:
+    path = tmp_path / "last.pt"
+    save_checkpoint(path, {"rng": capture_rng_state()})
+    first = torch.rand(1).item()
+    state = load_checkpoint(path, map_location="cuda")  # moves the RNG byte tensors to the GPU
+    restore_rng_state(state["rng"])
+    assert torch.rand(1).item() == first

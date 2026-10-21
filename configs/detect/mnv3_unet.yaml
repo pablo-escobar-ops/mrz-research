@@ -1,0 +1,7 @@
+# Candidate B: U-Net with a MobileNetV3-Large encoder (mobile-sized; not in the paper).
+extends: base.yaml
+name: det_mnv3_unet
+model:
+  arch: mnv3_unet
+  input_size: 384          # paper's U-Net: 384 x 384 gray (converted inside the model)
+  decoder_channels: [128, 64, 32, 16, 16]   # NOT IN PAPER

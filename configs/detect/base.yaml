@@ -1,0 +1,30 @@
+# Shared detector protocol (mrz.detect.train.DetTrainConfig), both candidates.
+# Paper, Sec. II-B: AdamW, lr 3e-4, OneCycle with cosine annealing, 30 epochs, BCE + Dice with an
+# increased foreground weight, fixed seed, best checkpoint by validation IoU.
+# Batch size, weight decay, warm-up, loss weights, augmentation magnitudes: NOT IN PAPER.
+seed: 0
+epochs: 30
+batch_size: 32             # T4 16 GB with AMP, for both input sizes
+grad_accum: 1
+eval_batch_size: 32
+amp: true
+threshold: 0.5             # paper: mIoU at threshold 0.5
+log_every: 50
+checkpoint_every: 500      # ~2 min of T4 time lost at most on a disconnect
+optim:
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  warmup_fraction: 0.1
+loss:
+  pos_weight: 3.0          # "increased foreground weight"
+  dice_weight: 1.0
+data:
+  workers: 2               # Colab free has 2 vCPUs
+  train:
+    - dataset: midv2020
+      splits: [train]
+      clip_frame_stride: 1
+  val:
+    - dataset: midv2020
+      splits: [val]
+      max_samples: 1500    # deterministic subset keeps per-epoch validation short

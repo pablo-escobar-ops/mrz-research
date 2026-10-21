@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from mrz.eval.seg_metrics import (
+    detection_metrics,
     largest_component,
     mask_iou,
     object_prf,
@@ -80,3 +81,18 @@ def test_summarize_detection() -> None:
     assert 0.0 < m.f1 < 1.0
     with pytest.raises(ValueError):
         summarize_detection([], [])
+
+
+def test_detection_metrics_matches_summarize_detection() -> None:
+    gt = [_rect_mask((20, 20), 2, 8, 2, 18), _rect_mask((20, 20), 10, 14, 0, 20)]
+    pred = [_rect_mask((20, 20), 2, 8, 2, 16), np.zeros((20, 20), dtype=bool)]
+    expected = summarize_detection(pred, gt)
+    actual = detection_metrics(
+        [mask_iou(p, g) for p, g in zip(pred, gt, strict=True)],
+        [oriented_box_from_mask(m) for m in pred],
+        [oriented_box_from_mask(m) for m in gt],
+    )
+    assert actual == expected
+    assert actual.miou == pytest.approx((84 / 96 + 0.0) / 2)  # 6x14 of 6x16; missed image
+    with pytest.raises(ValueError):
+        detection_metrics([], [], [])

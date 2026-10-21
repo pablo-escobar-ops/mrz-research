@@ -1,4 +1,4 @@
-"""Shared OCR test fixtures: tiny synthetic MIDV-like records with images on disk."""
+"""Shared test fixtures: tiny synthetic MIDV-like records with images on disk."""
 
 from collections.abc import Callable
 from pathlib import Path

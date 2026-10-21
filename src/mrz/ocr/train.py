@@ -10,6 +10,10 @@ One function, ``train``, runs one stage from a YAML config (``configs/ocr/*.yaml
   crops otherwise;
 * periodic validation on real crops; ``best.pt`` by line accuracy on the first validation set;
   ``last.pt`` (full state) for resuming after a Colab disconnect;
+* optional early stopping (``patience``): the stage ends after that many validations without a
+  new best. A stopped stage stays stopped when it is resumed;
+* a run only resumes with the schedule it was started with (steps, batch, optimizer): changing
+  them mid-run would silently mix two LR schedules, so it raises and asks for a new run;
 * throughput logging: steps/s and the share of wall time spent waiting for batches
   (``perf/*`` in TensorBoard, ``data`` on the progress bar). A high data share means the CPU
   workers, not the GPU, limit the speed.
@@ -19,7 +23,7 @@ augmentation, synthetic/real mixing.
 """
 
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -53,6 +57,7 @@ from mrz.utils.logging import get_logger
 from mrz.utils.progress import bar
 from mrz.utils.run import RunContext, start_run
 from mrz.utils.seed import seed_everything
+from mrz.utils.training import infinite, param_groups
 
 logger = get_logger(__name__)
 
@@ -111,6 +116,7 @@ class OcrTrainConfig(StrictModel):
     grad_accum: int = 1
     max_steps: int = 20_000
     eval_every: int = 1_000
+    patience: int | None = None  # validations without a new best before stopping (None: never)
     checkpoint_every: int = 500
     log_every: int = 50
     eval_batch_size: int = 128
@@ -160,11 +166,6 @@ def _crop_dataset(
     return CropDataset(selected, cache_dirs, augment, window, spec)
 
 
-def _infinite(loader: Iterable[Batch]) -> Iterator[Batch]:
-    while True:
-        yield from loader
-
-
 def _batches(cfg: OcrTrainConfig, paths: TrainPaths, codec: CtcCodec) -> Iterator[Batch]:
     """Endless training batches, mixing Syn-MRZ and real crops per ``synth_fraction``."""
     spec = OcrInputSpec(cfg.input_height, cfg.input_width)
@@ -203,26 +204,12 @@ def _batches(cfg: OcrTrainConfig, paths: TrainPaths, codec: CtcCodec) -> Iterato
             pin_memory=torch.cuda.is_available(),
             persistent_workers=cfg.data.real_workers > 0,
         )
-        streams.append(_infinite(loader))
+        streams.append(infinite(loader))
         weights.append(1 - cfg.data.synth_fraction)
     rng = np.random.default_rng(cfg.seed)
     probs = np.asarray(weights) / sum(weights)
     while True:
         yield next(streams[int(rng.choice(len(streams), p=probs))])
-
-
-def _param_groups(model: nn.Module, weight_decay: float) -> list[dict[str, Any]]:
-    """No weight decay on biases, norms and learned tokens (OpenOCR ``filter_bias_and_bn``)."""
-    decay: list[nn.Parameter] = []
-    no_decay: list[nn.Parameter] = []
-    for name, param in model.named_parameters():
-        if not param.requires_grad:
-            continue
-        (no_decay if param.ndim <= 1 or name.endswith("char_token") else decay).append(param)
-    return [
-        {"params": decay, "weight_decay": weight_decay},
-        {"params": no_decay, "weight_decay": 0.0},
-    ]
 
 
 def _resolve_checkpoint(value: str, runs_root: Path) -> Path:
@@ -243,6 +230,24 @@ def _resolve_checkpoint(value: str, runs_root: Path) -> Path:
     if not runs:
         raise FileNotFoundError(f"no run named {value!r} with a best checkpoint in {runs_root}")
     return runs[-1] / "checkpoints" / "best.pt"
+
+
+_SCHEDULE_KEYS = ("max_steps", "batch_size", "grad_accum", "optim")
+
+
+def _check_same_schedule(saved: dict[str, Any], cfg: OcrTrainConfig) -> None:
+    """Raise if a resumed run's optimisation schedule differs from ``cfg``.
+
+    Raises:
+        ValueError: naming the changed settings.
+    """
+    current = cfg.model_dump(mode="json")
+    changed = [key for key in _SCHEDULE_KEYS if saved.get(key) != current[key]]
+    if changed:
+        raise ValueError(
+            f"run {cfg.name!r} was started with different {changed}; finish it with the old "
+            "config, or start a new run with train(cfg, paths, resume=False)"
+        )
 
 
 def _initialise(model: MrzRecognizer, cfg: OcrTrainConfig, paths: TrainPaths) -> None:
@@ -267,7 +272,9 @@ def train(cfg: OcrTrainConfig, paths: TrainPaths, resume: bool = True) -> RunCon
     spec = OcrInputSpec(cfg.input_height, cfg.input_width)
 
     model = build_model(cfg.model, codec).to(device)
-    optimizer = torch.optim.AdamW(_param_groups(model, cfg.optim.weight_decay), lr=cfg.optim.lr)
+    # No decay on biases, norms and learned tokens (OpenOCR ``filter_bias_and_bn``).
+    groups = param_groups(model, cfg.optim.weight_decay, no_decay_suffixes=("char_token",))
+    optimizer = torch.optim.AdamW(groups, lr=cfg.optim.lr)
     scheduler = torch.optim.lr_scheduler.OneCycleLR(
         optimizer,
         max_lr=cfg.optim.lr,
@@ -278,14 +285,16 @@ def train(cfg: OcrTrainConfig, paths: TrainPaths, resume: bool = True) -> RunCon
     )
     use_amp = cfg.amp and device.type == "cuda"
     scaler = torch.amp.GradScaler(device.type, enabled=use_amp)
-    step, best = 0, -1.0
+    step, best, stale, stopped = 0, -1.0, 0, False
     if resumed:
         state = load_checkpoint(run.last_checkpoint, map_location=device)
+        _check_same_schedule(state["config"], cfg)
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
         scheduler.load_state_dict(state["scheduler"])
         scaler.load_state_dict(state["scaler"])
         step, best = state["step"], state["best"]
+        stale, stopped = state.get("stale", 0), state.get("stopped", False)
         restore_rng_state(state["rng"])
         logger.info("resumed at step %d (best line accuracy %.4f)", step, best)
     else:
@@ -309,13 +318,15 @@ def train(cfg: OcrTrainConfig, paths: TrainPaths, resume: bool = True) -> RunCon
                 "scaler": scaler.state_dict(),
                 "step": step,
                 "best": best,
+                "stale": stale,
+                "stopped": stopped,
                 "rng": capture_rng_state(),
                 "config": cfg.model_dump(mode="json"),
             },
         )
 
     def validate() -> None:
-        nonlocal best
+        nonlocal best, stale
         results: dict[str, Any] = {"step": step}
         for source, dataset in zip(cfg.data.val, val_sets, strict=True):
             metrics, preds = evaluate_crops(
@@ -341,6 +352,7 @@ def train(cfg: OcrTrainConfig, paths: TrainPaths, resume: bool = True) -> RunCon
             )
         if val_sets:
             primary = results[cfg.data.val[0].dataset]["line_accuracy"]
+            stale = 0 if primary > best else stale + 1
             if primary > best:
                 best = primary
                 save_checkpoint(
@@ -363,7 +375,7 @@ def train(cfg: OcrTrainConfig, paths: TrainPaths, resume: bool = True) -> RunCon
         progress.update(step)
         running = torch.zeros((), device=device)  # summed on device: no sync per step
         data_wait, window_start = 0.0, time.perf_counter()
-        while step < cfg.max_steps:
+        while step < cfg.max_steps and not stopped:
             optimizer.zero_grad(set_to_none=True)
             for _ in range(cfg.grad_accum):
                 fetch_start = time.perf_counter()
@@ -410,7 +422,12 @@ def train(cfg: OcrTrainConfig, paths: TrainPaths, resume: bool = True) -> RunCon
                     )
             if step % cfg.eval_every == 0 or step == cfg.max_steps:
                 validate()
-            if step % cfg.checkpoint_every == 0 or step == cfg.max_steps:
+                if cfg.patience is not None and stale >= cfg.patience:
+                    stopped = True
+                    logger.info(
+                        "early stop at step %d: %d validations without a new best", step, stale
+                    )
+            if step % cfg.checkpoint_every == 0 or step == cfg.max_steps or stopped:
                 save_last()
             if step % cfg.log_every == 0:  # validation and saving are not training throughput
                 data_wait, window_start = 0.0, time.perf_counter()

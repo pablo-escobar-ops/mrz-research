@@ -25,8 +25,8 @@ dependencies = [
 train = [
     "torch>=2.1",
     "torchvision>=0.16",
-    "timm>=0.9",
-    "segmentation-models-pytorch>=0.3.3",
+    "timm>=1.0",  # VisionTransformer.forward_intermediates (DINOv2-S detector)
+    "segmentation-models-pytorch>=0.5",  # "tu-" timm encoders (MobileNetV3 U-Net)
     "gdown>=5.0",  # OpenOCR pretrained weights (Google Drive); preinstalled on Colab
     "albumentations>=1.4",
     "tensorboard>=2.14",
@@ -88,11 +88,20 @@ strict = true
 
 [[tool.mypy.overrides]]
 # nn.Module.__call__ is typed as returning Any.
-module = ["mrz.ocr.*"]
+module = ["mrz.ocr.*", "mrz.detect.*"]
 warn_return_any = false
 
 [[tool.mypy.overrides]]
-module = ["cv2.*", "scipy.*", "torch.*", "google.*", "rapidfuzz.*", "IPython.*"]
+module = [
+    "cv2.*",
+    "scipy.*",
+    "torch.*",
+    "google.*",
+    "rapidfuzz.*",
+    "IPython.*",
+    "timm.*",
+    "segmentation_models_pytorch.*",
+]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -87,3 +87,30 @@ def test_train_and_resume(tmp_path, write_record, monkeypatch, with_synth: bool)
     results = evaluate_checkpoint(run.best_checkpoint, ["midv2020"], tmp_path / "crops", run.root)
     assert results["midv2020"].n_lines == 6
     assert (run.root / "test_midv2020.json").is_file()
+
+
+def test_early_stopping_and_schedule_guard(tmp_path, write_record, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from mrz.eval.text_metrics import summarize
+
+    records = [write_record(tmp_path, f"f{i}", i) for i in range(2)]
+    build_crop_cache(records, tmp_path / "raw", tmp_path / "crops" / "midv2020")
+    init = tmp_path / "init.pt"
+    torch.save({"model": build_model(OcrModelConfig()).state_dict()}, init)
+    paths = TrainPaths(tmp_path / "runs", tmp_path / "crops", _FONTS, tmp_path / "weights")
+    # Validation never improves after the zero-shot point.
+    flat = summarize([["P<UTO"]], [["P<UTO"]])
+    monkeypatch.setattr(train_module, "evaluate_crops", lambda *a, **k: (flat, []))
+    config = _config(init, max_steps=10, synth_fraction=0.0).model_copy(
+        update={"eval_every": 1, "checkpoint_every": 100, "patience": 2}
+    )
+
+    run = train(config, paths)
+    state = load_checkpoint(run.last_checkpoint)
+    assert state["step"] == 2 and state["stopped"]  # step 0 is the best; steps 1, 2 are stale
+    assert train(config, paths).root == run.root  # a stopped run stays stopped
+    assert load_checkpoint(run.last_checkpoint)["step"] == 2
+
+    with pytest.raises(ValueError, match="max_steps"):
+        train(config.model_copy(update={"max_steps": 20}), paths)
+    fresh = train(config.model_copy(update={"max_steps": 20}), paths, resume=False)
+    assert fresh.root != run.root

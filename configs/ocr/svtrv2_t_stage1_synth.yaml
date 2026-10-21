@@ -1,11 +1,17 @@
 # Stage 1: OpenOCR pretrained (English) -> Syn-MRZ only. Validated on real MIDV-2020 val crops.
+# Stage 1 adapts an already-capable model to the MRZ alphabet and font; it is a warm start for
+# stage 2, not the target. Its accuracy on real crops is capped by the synthetic-to-real gap
+# (paper, Syn-MRZ only: 65.7% line accuracy / 6.5% CER on MIDV-2020), so it is kept short.
+# First run (15k steps, lr 3e-4): best real-val line accuracy at step 1000 (67.6%), lower at
+# 2000 (64.1%) once the LR sat at its 3e-4 peak (DEVIATIONS #14).
 extends: base.yaml
 name: ocr_svtrv2_t_stage1_synth
 init:
   openocr: true
 optim:
-  lr: 3.0e-4
-max_steps: 15000           # ~1M synthetic lines at batch 64
-eval_every: 1000
+  lr: 1.0e-4               # adapting a pretrained model; OpenOCR's 3e-4 is for training on Union14M
+max_steps: 4000            # ~256k synthetic lines at batch 64
+eval_every: 500
+patience: 3                # stop after 1,500 steps without a new best
 data:
   synth_fraction: 1.0

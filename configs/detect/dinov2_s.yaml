@@ -1,0 +1,8 @@
+# Candidate A: frozen DINOv2 ViT-S/14 + light conv head (paper: 23.4M total / 1.36M trainable).
+extends: base.yaml
+name: det_dinov2_s
+model:
+  arch: dinov2_s
+  input_size: 518          # paper: 518 x 518 RGB
+  backbone_layers: 4       # NOT IN PAPER: head design
+  head_channels: [256, 128, 64]

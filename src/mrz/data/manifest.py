@@ -5,6 +5,7 @@ import json
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
+from typing import Protocol, TypeVar
 
 from mrz.data.schema import ManifestRecord, Split
 from mrz.utils.logging import get_logger
@@ -12,6 +13,20 @@ from mrz.utils.logging import get_logger
 logger = get_logger(__name__)
 
 RecordFilter = Callable[[ManifestRecord], bool]
+
+
+class Framed(Protocol):
+    """Anything carrying capture metadata: manifest records and the rows of derived caches."""
+
+    @property
+    def capture(self) -> str: ...  # noqa: D102
+    @property
+    def sequence(self) -> str | None: ...  # noqa: D102
+    @property
+    def frame(self) -> int | None: ...  # noqa: D102
+
+
+FramedT = TypeVar("FramedT", bound=Framed)
 
 
 def write_manifest(records: Iterable[ManifestRecord], path: Path) -> int:
@@ -64,6 +79,33 @@ def select(records: Iterable[ManifestRecord], *filters: RecordFilter) -> list[Ma
 def in_split(*splits: Split) -> RecordFilter:
     """Filter factory: records in any of ``splits``."""
     return lambda record: record.split in splits
+
+
+def subsample_clips(items: Sequence[FramedT], stride: int) -> list[FramedT]:
+    """Keep every ``stride``-th frame of each video clip, by frame order within the clip.
+
+    Near-duplicate sub-sampling (NOT IN PAPER). Items that are not clip frames are always kept.
+
+    Raises:
+        ValueError: if ``stride < 1``.
+    """
+    if stride < 1:
+        raise ValueError("clip_frame_stride must be >= 1")
+    if stride == 1:
+        return list(items)
+    frames: dict[str, list[int]] = {}
+    for item in items:
+        if item.capture == "clip" and item.sequence is not None and item.frame is not None:
+            frames.setdefault(item.sequence, []).append(item.frame)
+    keep = {seq: set(sorted(set(fs))[::stride]) for seq, fs in frames.items()}
+    return [
+        item
+        for item in items
+        if item.capture != "clip"
+        or item.sequence is None
+        or item.frame is None
+        or item.frame in keep[item.sequence]
+    ]
 
 
 # --- splits ---------------------------------------------------------------------------------

@@ -7,8 +7,9 @@ init:
   checkpoint: ocr_svtrv2_t_stage1_synth   # latest run of that name -> checkpoints/best.pt
 optim:
   lr: 1.0e-4
-max_steps: 10000           # ~15 epochs over the ~42k MIDV-2020 train lines
+max_steps: 10000           # 640k samples, 75% real: ~11 passes over the ~42k MIDV-2020 train lines
 eval_every: 1000
+patience: 4                # real data can overfit: stop after 4k steps without a new best
 data:
   synth_fraction: 0.25
   train:

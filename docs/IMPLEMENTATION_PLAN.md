@@ -68,7 +68,8 @@ end-to-end on a remote Colab runtime.
 - [x] MIDV-2020 near-duplicate frame sub-sampling: available as `clip_frame_stride` on crop
       sources (default 1 = all frames; DEVIATIONS #15).
 - [x] OCR line-crop caches (`mrz.ocr.crops`, notebook 02).
-- [ ] Detector shards (images + masks), built in Phase 6.
+- [x] Detector image caches (`mrz.detect.cache`, notebook 04): images downscaled to a 640 px
+      longer side + MRZ quad; masks are rasterised after augmentation instead of stored.
 
 **Exit:** manifests built, counts compared against Table I, and the QA notebook shows correct
 overlays.
@@ -108,7 +109,10 @@ pre-render a shard cache on a CPU-only runtime (Phase 5).
       (tested with a simulated disconnect), best checkpoint by val line accuracy, TensorBoard.
 - [x] Configs `configs/ocr/svtrv2_t_stage{1_synth,2_midv2020}.yaml` and notebooks 02 (crops,
       CPU) and 03 (training + test, T4).
-- [ ] Run notebook 02 (CPU), then 03 (T4): stage 1 Syn-MRZ, stage 2 MIDV-2020.
+- [x] Run notebook 02 (CPU).
+- [ ] Run 03 (T4): stage 1 Syn-MRZ, stage 2 MIDV-2020. First stage-1 attempt (15k steps, lr
+      3e-4): best real-val line accuracy 67.6% at step 1000, 64.1% at 2000. Stage 1 is now
+      ≤ 4k steps at lr 1e-4 with early stopping (DEVIATIONS #14); both stages stop early.
 - [ ] Evaluate on GT crops of MIDV-500 / MIDV-LAIT (`evaluate_checkpoint`; the notebook prints
       the gap to the paper).
 
@@ -117,13 +121,23 @@ pre-render a shard cache on a CPU-only runtime (Phase 5).
 
 ## Phase 6: Detection candidates (`mrz.detect`)
 
-- [ ] Shared interface, BCE+Dice loss (foreground-weighted), AdamW 3e-4, OneCycle cosine, 30
-      epochs, best-val-IoU checkpoint. The paper's augmentation policy (rotation, motion blur,
-      brightness/contrast, JPEG, perspective, zoom-out, stripe occlusion).
-- [ ] **Candidate A: DINOv2-S**. Frozen ViT-S/14 at 518 RGB plus a light head (~1.4M trainable).
-- [ ] **Candidate B: MobileNetV3-Large U-Net** (`segmentation_models_pytorch`) at 384 gray.
-      Same protocol.
-- [ ] Evaluate mIoU and object F1 on MIDV-500 / MIDV-LAIT.
+- [x] Shared interface (raw RGB [0, 255] letterboxed input → logits at input resolution;
+      normalisation inside the model), BCE+Dice loss (foreground-weighted), AdamW 3e-4, OneCycle
+      cosine, 30 epochs, best-val-mIoU checkpoint, resumable (tested with a simulated
+      disconnect). The paper's augmentation policy, applied as one homography so image and mask
+      stay aligned (`mrz.detect.{preprocess,augment,data,losses,train}`).
+- [x] **Candidate A: DINOv2-S**. Frozen ViT-S/14 (timm `vit_small_patch14_dinov2.lvd142m`) at
+      518 RGB plus a multi-layer conv head: 23.41M params, 1.35M trainable (paper: 23.4M /
+      1.36M). Pretrained weights load (verified locally).
+- [x] **Candidate B: MobileNetV3-Large U-Net** (`segmentation_models_pytorch`, `tu-` timm encoder,
+      ImageNet) at 384 gray: 4.54M params. Same protocol.
+- [x] Evaluation code: mIoU and object F1 at cache resolution, per-image IoUs saved for the
+      paired test (`mrz.detect.evaluate`), gap table vs. the paper (`mrz.eval.reference`),
+      worst-case overlays (`mrz.detect.qa`). Notebooks 04 (cache, CPU) and 05 (training, T4).
+- [ ] Run notebook 04 (CPU), then 05 (T4): train both candidates. Estimated ~1.5–2.5 h per
+      candidate (CPU augmentation measured at ~8 ms/sample/core; the data loader is the likely
+      bottleneck on 2 vCPUs — watch `perf/data_wait_fraction`).
+- [ ] Evaluate mIoU and object F1 on MIDV-500 / MIDV-LAIT and report the gap to the paper.
 
 **Exit:** both candidates trained. DINOv2-S is near the paper's Exp-2 reference (mIoU ≈ 86.9 on
 MIDV-500, ≈ 83.3 on MIDV-LAIT).

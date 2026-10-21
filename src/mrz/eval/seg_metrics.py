@@ -115,16 +115,35 @@ def summarize_detection(
     """
     if len(pred_masks) != len(gt_masks) or not gt_masks:
         raise ValueError("need equally many, non-zero predicted and ground-truth masks")
-    ious = np.array([mask_iou(p, g) for p, g in zip(pred_masks, gt_masks, strict=True)])
-    precision, recall, f1 = object_prf(
+    return detection_metrics(
+        [mask_iou(p, g) for p, g in zip(pred_masks, gt_masks, strict=True)],
         [oriented_box_from_mask(m) for m in pred_masks],
         [oriented_box_from_mask(m) for m in gt_masks],
         thresholds,
     )
+
+
+def detection_metrics(
+    ious: Sequence[float],
+    pred_boxes: Sequence[Quad | None],
+    gt_boxes: Sequence[Quad | None],
+    thresholds: Sequence[float] = DEFAULT_IOU_THRESHOLDS,
+) -> DetectionMetrics:
+    """``summarize_detection`` from per-image pixel IoUs and oriented boxes.
+
+    Lets evaluators stream over large test sets without keeping every mask in memory.
+
+    Raises:
+        ValueError: if the inputs are empty or of different lengths.
+    """
+    if not len(ious) == len(pred_boxes) == len(gt_boxes) or not ious:
+        raise ValueError("need equally many, non-zero IoUs and boxes")
+    values = np.asarray(ious, dtype=np.float64)
+    precision, recall, f1 = object_prf(pred_boxes, gt_boxes, thresholds)
     return DetectionMetrics(
-        n_images=len(gt_masks),
-        miou=float(ious.mean()),
-        miou_std=float(ious.std()),
+        n_images=len(values),
+        miou=float(values.mean()),
+        miou_std=float(values.std()),
         precision=precision,
         recall=recall,
         f1=f1,

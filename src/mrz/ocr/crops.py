@@ -25,6 +25,7 @@ from pathlib import Path
 import cv2
 
 from mrz.data.imageio import read_bgr
+from mrz.data.manifest import subsample_clips
 from mrz.data.schema import Capture, Dataset, ManifestRecord, Sensitivity, Split
 from mrz.geometry.quads import Quad, as_quad
 from mrz.geometry.rectify import quad_size, rectify
@@ -197,28 +198,12 @@ def select_crops(
         clip_frame_stride: Keep every n-th frame of a video clip, by frame order within the clip
             (near-duplicate sub-sampling, NOT IN PAPER). Other captures are always kept.
     """
-    if clip_frame_stride < 1:
-        raise ValueError("clip_frame_stride must be >= 1")
     kept = [
         c
         for c in crops
         if (splits is None or c.split in splits) and (include_cut_off or not c.cut_off)
     ]
-    if clip_frame_stride == 1:
-        return kept
-    frames: dict[str, list[int]] = {}
-    for c in kept:
-        if c.capture == "clip" and c.sequence is not None and c.frame is not None:
-            frames.setdefault(c.sequence, []).append(c.frame)
-    keep_frames = {seq: set(sorted(set(fs))[::clip_frame_stride]) for seq, fs in frames.items()}
-    return [
-        c
-        for c in kept
-        if c.capture != "clip"
-        or c.sequence is None
-        or c.frame is None
-        or c.frame in keep_frames[c.sequence]
-    ]
+    return subsample_clips(kept, clip_frame_stride)
 
 
 def archive_cache(cache_dir: Path, archive_dir: Path) -> Path:

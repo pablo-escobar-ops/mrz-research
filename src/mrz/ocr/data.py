@@ -6,11 +6,7 @@ normalises on the training device, so workers and the pinning thread move uint8,
 
 CPU budget: Colab has 2 vCPUs, so the Syn-MRZ workers are the bottleneck. ``worker_init``
 stops OpenCV from starting its own thread pool inside every worker (oversubscription).
-
-Randomness: every DataLoader worker derives its NumPy generator from the worker seed that
-PyTorch assigns (``base_seed + worker_id``; ``base_seed`` is drawn from the seeded main-process
-RNG each epoch), so augmentation is reproducible for a given seed and differs across workers
-and epochs.
+Worker seeding: see ``mrz.utils.training``.
 """
 
 from collections.abc import Iterator, Sequence
@@ -21,26 +17,18 @@ import cv2
 import numpy as np
 import numpy.typing as npt
 import torch
-from torch.utils.data import Dataset, IterableDataset, get_worker_info
+from torch.utils.data import Dataset, IterableDataset
 
 from mrz.ocr.augment import CropAugConfig, WindowConfig, augment_crop, crop_window
 from mrz.ocr.codec import CtcCodec
 from mrz.ocr.crops import LineCrop
 from mrz.ocr.preprocess import DEFAULT_SPEC, OcrInputSpec, pad_line
 from mrz.synth.generator import SynthConfig, SyntheticLineGenerator
+from mrz.utils.training import worker_init, worker_rng
 
 Sample = tuple[torch.Tensor, int, str]
 
-
-def worker_init(_worker_id: int) -> None:
-    """DataLoader ``worker_init_fn``: run OpenCV single-threaded inside each worker."""
-    cv2.setNumThreads(0)
-
-
-def _worker_rng() -> np.random.Generator:
-    info = get_worker_info()
-    seed = info.seed if info is not None else torch.initial_seed()
-    return np.random.default_rng(seed % 2**63)
+__all__ = ["Batch", "Collate", "CropDataset", "SynthDataset", "read_rgb", "worker_init"]
 
 
 def read_rgb(path: Path) -> npt.NDArray[np.uint8]:
@@ -92,7 +80,7 @@ class CropDataset(Dataset[Sample]):
         if self.augment is None:
             return crop_window(image, crop.inner_box, self.eval_window)
         if self._rng is None:
-            self._rng = _worker_rng()
+            self._rng = worker_rng()
         return augment_crop(image, crop.inner_box, self.augment, self._rng)
 
     def __getitem__(self, index: int) -> Sample:
@@ -111,7 +99,7 @@ class SynthDataset(IterableDataset[Sample]):
         self.spec = spec
 
     def __iter__(self) -> Iterator[Sample]:
-        seed = int(_worker_rng().integers(2**62))
+        seed = int(worker_rng().integers(2**62))
         for image, text in SyntheticLineGenerator(self.font_paths, self.config, seed):
             padded, width = pad_line(image, self.spec)
             yield torch.from_numpy(padded), width, text

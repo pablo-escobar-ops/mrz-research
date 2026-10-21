@@ -64,6 +64,10 @@ Raw archives are too big for Drive (MIDV-2020 is 123 GB in total, MIDV-500 33 GB
 2. pack each prepared dataset into one tar on Drive (`MyDrive/mrz/data/raw_archives/`).
    Later sessions restore from it instead of hitting the FTP server.
 3. write manifests to `MyDrive/mrz/data/manifests/<dataset>.jsonl` (+ `.summary.json`).
+4. derived training caches, rebuilt deterministically from the raw archives: OCR line crops
+   (`MyDrive/mrz/data/crops/<dataset>.tar`, notebook 02) and detector images downscaled to a
+   640 px longer side with their MRZ quads (`MyDrive/mrz/data/det_cache/<dataset>.tar`,
+   notebook 04; ~2–2.5 GB estimated, to be measured).
 
 ## Manifest counts vs. paper (Table I)
 
