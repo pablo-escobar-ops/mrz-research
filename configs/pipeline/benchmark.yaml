@@ -1,0 +1,40 @@
+# End-to-end benchmark (notebook 06): mrz.pipeline.bench.BenchmarkConfig.
+# Paper, Sec. II-D: mask threshold 0.5, aspect >= 7.5 -> 2 lines, quad first and rotated box if
+# the check digits fail. Everything else is NOT IN PAPER (DEVIATIONS #24-28).
+name: bench_pipeline
+seed: 0
+ocr_run: ocr_svtrv2_t_stage2_midv2020     # latest run of that name -> checkpoints/best.pt
+detector_runs:
+  dinov2_s: det_dinov2_s
+  mnv3_unet: det_mnv3_unet
+datasets: [midv500, midvlait]
+pipeline:
+  threshold: 0.5
+  mask_max_side: 1024      # post-process the mask at <= 1024 px, then scale the quads
+  min_block_area: 5.0e-4   # smallest accepted mask component (fraction of the image)
+  epsilons: [0.01, 0.02, 0.03, 0.05, 0.08]
+  max_area_deviation: 0.25
+  split:
+    aspect_threshold: 7.5  # paper
+    analysis_line_height: 32
+    search_pad: 0.25
+    window: 0.75
+    profile_threshold: 0.35
+    min_text_height: 0.3
+    max_text_height: 1.1
+    min_chars: 8
+    fallback_height: 0.65
+    height_scale: 1.15     # ink height -> GT line-quad height (MIDV-LAIT oracle: 0.865)
+  ocr_margin_x: 0.3        # = configs/ocr/base.yaml data.eval_window
+  ocr_margin_y: 0.15
+  rotated_fallback: true   # paper
+  try_rotate_180: false    # NOT IN PAPER; measured in the ablation
+  workers: 2               # Colab: 2 vCPUs
+batch_size: 8
+io_workers: 2
+cpu_subset_stride: 10      # CPU (ONNX Runtime) accuracy runs: every 10th test image
+parity_images: 16
+latency_images: 12
+latency_threads: [1, 2]
+latency_repeats: 10
+opset: 17

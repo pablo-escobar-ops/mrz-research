@@ -1,0 +1,90 @@
+import numpy as np
+import pytest
+
+from mrz.pipeline.config import PipelineConfig
+from mrz.pipeline.pipeline import STAGES, MrzPipeline, StageTimes, check_lines
+from pipeline_fakes import BLOCK, INVALID, VALID, FakeDetector, ScriptedRecognizer
+from pipeline_fakes import page as _page
+
+
+def _pipeline(texts: list[str], **overrides: object) -> tuple[MrzPipeline, ScriptedRecognizer]:
+    recognizer = ScriptedRecognizer(texts)
+    config = PipelineConfig.model_validate({"workers": 1, **overrides})
+    return MrzPipeline(FakeDetector(), recognizer, config), recognizer
+
+
+def test_check_lines() -> None:
+    assert check_lines(VALID) == (True, True, 5)
+    assert check_lines(INVALID)[:2] == (True, False)
+    assert check_lines(["P<UTO"]) == (False, False, 0)
+
+
+def test_valid_quad_reading_skips_the_fallback() -> None:
+    pipeline, recognizer = _pipeline(list(VALID))
+    times = StageTimes()
+    reading = pipeline.read(_page(), times)
+    assert reading.lines == VALID
+    assert reading.candidate == "quad" and reading.valid and reading.parsed
+    assert recognizer.batches == [(2, 3, 48, 1024)]
+    assert times.ocr_lines == 2 and times.fallbacks == 0 and times.images == 1
+    assert reading.block is not None and len(reading.line_quads) == 2
+    # The fake mask lives at 256 px for a 900 px image: one mask pixel is ~3.5 source pixels.
+    np.testing.assert_allclose(reading.block, BLOCK, atol=4.5)
+    assert set(times.per_image_ms()) == {*STAGES, "total"}
+
+
+def test_invalid_quad_reading_falls_back_to_the_rotated_box() -> None:
+    pipeline, recognizer = _pipeline([*INVALID, *VALID])
+    times = StageTimes()
+    reading = pipeline.read(_page(), times)
+    assert reading.candidate == "rotated" and reading.lines == VALID
+    assert len(recognizer.batches) == 2 and times.fallbacks == 1 and times.ocr_lines == 4
+
+
+def test_the_better_invalid_reading_is_kept() -> None:
+    worse = (VALID[0], "L898902C36UTO7408122F1204159ZE184226B<<<<<<<")  # unparseable length
+    pipeline, _ = _pipeline([*INVALID, *worse])
+    reading = pipeline.read(_page())
+    assert reading.candidate == "quad" and reading.lines == INVALID and not reading.valid
+
+
+def test_fallback_can_be_disabled() -> None:
+    pipeline, recognizer = _pipeline(list(INVALID), rotated_fallback=False)
+    assert pipeline.read(_page()).candidate == "quad"
+    assert len(recognizer.batches) == 1
+
+
+def test_rotate_180_retry() -> None:
+    pipeline, recognizer = _pipeline([*INVALID, *INVALID, *VALID], try_rotate_180=True)
+    reading = pipeline.read(_page())
+    assert reading.candidate == "quad_180" and reading.valid
+    assert len(recognizer.batches) == 3
+
+
+def test_batched_reading_only_retries_the_failures() -> None:
+    pipeline, recognizer = _pipeline([*VALID, *INVALID, *VALID])
+    times = StageTimes()
+    readings = pipeline.read_many([_page(), _page()], times)
+    assert [r.candidate for r in readings] == ["quad", "rotated"]
+    assert [b[0] for b in recognizer.batches] == [4, 2]
+    assert times.images == 2 and times.fallbacks == 1
+
+
+def test_no_detection() -> None:
+    recognizer = ScriptedRecognizer([])
+    pipeline = MrzPipeline(FakeDetector(empty=True), recognizer, PipelineConfig(workers=1))
+    reading = pipeline.read(_page())
+    assert reading.failure == "empty_mask" and reading.lines == () and not recognizer.batches
+
+
+def test_crop_line_height_matches_the_ocr_input() -> None:
+    pipeline, _ = _pipeline([])
+    assert pipeline._line_height == round(48 / 1.3)
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_threaded_and_serial_pipelines_agree(workers: int) -> None:
+    pipeline, _ = _pipeline([*VALID] * 3, workers=workers)
+    with pipeline:
+        readings = pipeline.read_many([_page()] * 3)
+    assert all(r.lines == VALID for r in readings)

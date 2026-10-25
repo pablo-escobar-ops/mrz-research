@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 import numpy.typing as npt
 
-from mrz.geometry.quads import Quad, as_quad
+from mrz.geometry.quads import Homography, Quad, as_quad
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,10 +21,12 @@ class Rectified:
     Attributes:
         image: ``(H, W, C)`` or ``(H, W)`` uint8 crop.
         inner_box: ``(x0, y0, x1, y1)`` of the original quad in crop pixels.
+        matrix: ``(3, 3)`` homography from source pixels to crop pixels.
     """
 
     image: npt.NDArray[np.uint8]
     inner_box: tuple[float, float, float, float]
+    matrix: Homography
 
 
 def quad_size(quad: Quad) -> tuple[float, float]:
@@ -79,4 +81,5 @@ def rectify(
     return Rectified(
         image=np.asarray(crop, dtype=np.uint8),
         inner_box=(x0, y0, x0 + inner_w, y0 + line_height),
+        matrix=np.asarray(matrix, dtype=np.float64),
     )
