@@ -54,3 +54,38 @@ def benjamini_hochberg(p_values: Sequence[float]) -> list[float]:
     adjusted = np.empty(m, dtype=np.float64)
     adjusted[order] = np.clip(adjusted_sorted, 0.0, 1.0)
     return [float(v) for v in adjusted]
+
+
+def cluster_bootstrap_ci(
+    numerators: Sequence[float],
+    denominators: Sequence[float],
+    n_resamples: int = 2000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> tuple[float, float]:
+    """Percentile bootstrap interval of a ratio ``sum(num) / sum(den)``, resampling clusters.
+
+    Each entry is one cluster (e.g. one physical document with all its frames). Frames of a
+    document are strongly correlated, so resampling documents rather than lines gives an honest
+    interval when a test set holds only a few dozen documents (NOT IN PAPER).
+
+    Returns:
+        ``(low, high)``; ``(nan, nan)`` if no cluster has a positive denominator.
+
+    Raises:
+        ValueError: if the inputs differ in length or are empty.
+    """
+    num = np.asarray(numerators, dtype=np.float64)
+    den = np.asarray(denominators, dtype=np.float64)
+    if num.shape != den.shape or num.size == 0:
+        raise ValueError("need two non-empty sequences of equal length")
+    if not den.sum() > 0:
+        return float("nan"), float("nan")
+    rng = np.random.default_rng(seed)
+    picks = rng.integers(0, num.size, size=(n_resamples, num.size))
+    totals = den[picks].sum(axis=1)
+    valid = totals > 0
+    ratios = num[picks].sum(axis=1)[valid] / totals[valid]
+    alpha = (1.0 - confidence) / 2
+    low, high = np.quantile(ratios, [alpha, 1.0 - alpha])
+    return float(low), float(high)

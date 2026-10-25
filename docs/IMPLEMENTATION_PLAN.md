@@ -110,11 +110,16 @@ pre-render a shard cache on a CPU-only runtime (Phase 5).
 - [x] Configs `configs/ocr/svtrv2_t_stage{1_synth,2_midv2020}.yaml` and notebooks 02 (crops,
       CPU) and 03 (training + test, T4).
 - [x] Run notebook 02 (CPU).
-- [ ] Run 03 (T4): stage 1 Syn-MRZ, stage 2 MIDV-2020. First stage-1 attempt (15k steps, lr
+- [x] Run 03 (T4): stage 1 Syn-MRZ, stage 2 MIDV-2020. First stage-1 attempt (15k steps, lr
       3e-4): best real-val line accuracy 67.6% at step 1000, 64.1% at 2000. Stage 1 is now
-      ≤ 4k steps at lr 1e-4 with early stopping (DEVIATIONS #14); both stages stop early.
-- [ ] Evaluate on GT crops of MIDV-500 / MIDV-LAIT (`evaluate_checkpoint`; the notebook prints
-      the gap to the paper).
+      ≤ 4k steps at lr 1e-4 with early stopping (DEVIATIONS #14). Run of 2026-10-25: stage 1
+      best val line accuracy 73.7%; stage 2 best 90.0% (CER 1.13%) at step 9,000 of 10,000.
+- [x] Evaluate on GT crops of MIDV-500 / MIDV-LAIT (`evaluate_checkpoint`). First result
+      (old protocol, fine-tuned): MIDV-500 82.5% line / 1.37% CER / 75.0% full (paper 76.8 /
+      1.57 / 66.1); LAIT 85.5 / 0.90 / 77.2 (paper row is the MIDV-500-ft model, Exp 1).
+- [ ] Re-run the test cell with the corrected protocol (DEVIATIONS #23): full-MRZ over
+      complete images only, document-bootstrap intervals, zero-shot row, Table VI full-page
+      subset. Write the gap analysis from those numbers.
 
 **Exit:** Stage 2 reaches roughly the paper's reference (MIDV-500 line accuracy ≈ 76.8%, CER
 ≈ 1.6%; MIDV-LAIT ≈ 76.1% / 1.5%), or a written gap analysis.

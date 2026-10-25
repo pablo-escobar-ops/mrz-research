@@ -262,6 +262,13 @@ def _initialise(model: MrzRecognizer, cfg: OcrTrainConfig, paths: TrainPaths) ->
         logger.info("initialised from %s", source)
 
 
+def initial_model(cfg: OcrTrainConfig, paths: TrainPaths) -> MrzRecognizer:
+    """The model a stage starts from (its step 0), e.g. for a zero-shot test evaluation."""
+    model = build_model(cfg.model, CtcCodec())
+    _initialise(model, cfg, paths)
+    return model
+
+
 def train(cfg: OcrTrainConfig, paths: TrainPaths, resume: bool = True) -> RunContext:
     """Run (or resume) one OCR training stage. Returns the run directory."""
     seed_everything(cfg.seed)

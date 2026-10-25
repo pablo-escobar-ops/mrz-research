@@ -1,6 +1,6 @@
 import pytest
 
-from mrz.eval.stats import benjamini_hochberg, paired_wilcoxon
+from mrz.eval.stats import benjamini_hochberg, cluster_bootstrap_ci, paired_wilcoxon
 
 
 def test_benjamini_hochberg_hand_computed() -> None:
@@ -29,3 +29,22 @@ def test_paired_wilcoxon_validates_input() -> None:
         paired_wilcoxon([1.0], [1.0, 2.0])
     with pytest.raises(ValueError):
         paired_wilcoxon([], [])
+
+
+def test_cluster_bootstrap_ci_identical_clusters_is_degenerate() -> None:
+    low, high = cluster_bootstrap_ci([3, 3, 3], [4, 4, 4], n_resamples=200)
+    assert low == pytest.approx(0.75) and high == pytest.approx(0.75)
+
+
+def test_cluster_bootstrap_ci_brackets_ratio_and_is_seeded() -> None:
+    num, den = [10, 0, 5, 9], [10, 10, 10, 10]  # ratio of sums 24/40 = 0.6
+    low, high = cluster_bootstrap_ci(num, den, n_resamples=500, seed=1)
+    assert 0.0 <= low < 0.6 < high <= 1.0
+    assert cluster_bootstrap_ci(num, den, n_resamples=500, seed=1) == (low, high)
+
+
+def test_cluster_bootstrap_ci_edge_cases() -> None:
+    low, high = cluster_bootstrap_ci([0, 0], [0, 0])
+    assert low != low and high != high  # nan: nothing to estimate
+    with pytest.raises(ValueError):
+        cluster_bootstrap_ci([], [])

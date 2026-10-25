@@ -112,6 +112,11 @@ MIDV-2020 for OCR/E2E (the rule is NOT IN PAPER).
 | MIDV-LAIT | SVTRv2 + MIDV-500 ft | 66.03 | 76.13 | 1.52 | 98.48 |
 | Private | SVTRv2 + private ft | 96.43 | 98.01 | 0.09 | 99.91 |
 
+The paper has **no** MIDV-2020-fine-tuned row on MIDV-LAIT: its LAIT row is the Exp-1 model
+(fine-tuned on MIDV-500). Our Exp-2 LAIT result therefore has no like-for-like target; only the
+Syn-MRZ row is protocol-independent. Table III's PDF text layer shifts each block's values down
+by one row; the values above were re-aligned (generic baseline, Syn-MRZ, fine-tuned).
+
 ### End-to-end: full-MRZ / line / CER (%), per-document means
 | Exp | Test | HED-MRZ | U-Net | DINOv2-S |
 |---|---|---|---|---|

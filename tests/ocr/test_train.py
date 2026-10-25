@@ -8,6 +8,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("torch.utils.tensorboard")
 
 import mrz.ocr.train as train_module  # noqa: E402
+from mrz.data.manifest import write_manifest  # noqa: E402
 from mrz.ocr.crops import build_crop_cache  # noqa: E402
 from mrz.ocr.evaluate import evaluate_checkpoint  # noqa: E402
 from mrz.ocr.model import OcrModelConfig, build_model  # noqa: E402
@@ -84,9 +85,16 @@ def test_train_and_resume(tmp_path, write_record, monkeypatch, with_synth: bool)
     assert (run.root / "val_predictions.jsonl").is_file()
     assert (run.root / "metrics.json").is_file()
 
-    results = evaluate_checkpoint(run.best_checkpoint, ["midv2020"], tmp_path / "crops", run.root)
-    assert results["midv2020"].n_lines == 6
+    write_manifest(records, tmp_path / "manifests" / "midv2020.jsonl")
+    results = evaluate_checkpoint(
+        run.best_checkpoint, ["midv2020"], tmp_path / "crops", run.root, tmp_path / "manifests"
+    )
+    assert results["midv2020"].metrics.n_lines == 6
+    assert results["midv2020"].metrics.n_documents == 3
+    assert [d.doc_id for d in results["midv2020"].per_document] == ["doc1"]
+    assert results["midv2020_full_page"].metrics.n_lines == 6  # every test document is in frame
     assert (run.root / "test_midv2020.json").is_file()
+    assert (run.root / "test_midv2020_full_page.json").is_file()
 
 
 def test_early_stopping_and_schedule_guard(tmp_path, write_record, monkeypatch) -> None:  # type: ignore[no-untyped-def]
