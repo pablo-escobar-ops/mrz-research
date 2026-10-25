@@ -7,7 +7,7 @@ import pytest
 from mrz.data.datasets.common import looks_like_mrz_line
 from mrz.data.datasets.midv2020 import _wanted
 from mrz.data.ftp import _safe_join, parse_md5_list
-from mrz.data.imageio import decode_to_jpeg, image_size
+from mrz.data.imageio import decode_to_jpeg, image_size, read_bgr
 
 
 @pytest.mark.parametrize("ext", [".jpg", ".png", ".tif"])
@@ -21,6 +21,25 @@ def test_image_size_progressive_jpeg(tmp_path: Path) -> None:
     path = tmp_path / "p.jpg"
     cv2.imwrite(str(path), np.zeros((20, 30, 3), np.uint8), [cv2.IMWRITE_JPEG_PROGRESSIVE, 1])
     assert image_size(path) == (30, 20)
+
+
+@pytest.mark.parametrize(
+    ("orientation", "big_endian"), [(1, False), (3, True), (6, False), (8, True)]
+)
+def test_image_size_applies_exif_orientation(
+    tmp_path: Path, orientation: int, big_endian: bool
+) -> None:
+    from PIL import Image
+
+    path = tmp_path / "o.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    exif.endian = ">" if big_endian else "<"
+    Image.new("RGB", (30, 20)).save(path, exif=exif.tobytes())
+    expected = (20, 30) if orientation in (5, 6, 7, 8) else (30, 20)
+    assert image_size(path) == expected
+    height, width = read_bgr(path).shape[:2]  # the size every consumer of the manifest decodes
+    assert (width, height) == expected
 
 
 def test_decode_to_jpeg() -> None:
