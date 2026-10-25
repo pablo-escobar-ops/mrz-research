@@ -149,32 +149,42 @@ MIDV-500, ≈ 83.3 on MIDV-LAIT).
 
 ## Phase 7: Geometry and line splitting (`mrz.geometry`, no torch)
 
-- [ ] Mask → original resolution. Largest CC → `approxPolyDP` quad → perspective warp. Fallback
-      to a `minAreaRect` warp.
-- [ ] Line split: aspect ≥ 7.5 → 2 lines, else 3. Binarization + CC sanity check, then vertical
-      refinement.
-- [ ] 180° orientation handling (NOT IN PAPER).
+- [x] Mask → source resolution (capped at 1024 px, DEVIATIONS #24). Largest CC → `approxPolyDP`
+      quad with sub-pixel corner refinement → perspective warp. Fallback: `minAreaRect`
+      (`mrz.geometry.block`).
+- [x] Line split: aspect ≥ 7.5 → 2 lines, else 3. Otsu + CC sanity check, then vertical
+      refinement; line quads mapped back to the source image (`mrz.geometry.lines`, #25).
+- [x] 180° orientation handling (NOT IN PAPER): optional `try_rotate_180` retry (#27); whether to
+      enable it by default is decided from notebook 06's ablation.
 
 **Exit:** with GT masks as an oracle detector, the line count is correct on ≥ 99% of
-e2e-usable docs.
+e2e-usable docs. **Met on MIDV-LAIT: 657/657** (quad path; rotated-box path 635/657). MIDV-500
+is not available locally; notebook 06 covers it with the real detectors.
 
 ## Phase 8: End-to-end pipeline and detector selection
 
-- [ ] `MrzPipeline` with the paper's candidate rule: accept the quad result if all check digits
-      are valid, otherwise also run the rotated-box path and keep the better result.
-- [ ] Backends: PyTorch and ONNX Runtime behind one protocol.
-- [ ] E2E evaluation of both detectors (full-MRZ, line accuracy, CER) and paired Wilcoxon + BH.
-- [ ] **Selection report** (`docs/DETECTOR_SELECTION.md`): accuracy vs. ONNX size vs. CPU latency.
-      Pick one.
+- [x] `MrzPipeline` with the paper's candidate rule (`mrz.pipeline.pipeline`): batched detection,
+      geometry on threads, one batched OCR call per candidate round, per-stage timings.
+- [x] Backends: PyTorch and ONNX Runtime behind one protocol (`mrz.pipeline.backends`).
+- [x] E2E evaluation (`mrz.pipeline.evaluate`): Table IV per-document means, corpus metrics,
+      detection quality, document bootstrap, paired Wilcoxon + BH. Notebook
+      `06_benchmark_pipeline.ipynb` (verified end to end locally on MIDV-LAIT with stand-in models).
+- [ ] Run notebook 06 on Colab (T4).
+- [ ] **Selection report** (`docs/DETECTOR_SELECTION.md`): accuracy vs. ONNX size vs. CPU latency,
+      from `<run>/selection.json`. Pick one.
 
 **Exit:** a detector is chosen with evidence. The E2E numbers are in the range of the paper's
 Exp-2 DINOv2-S row (MIDV-500 ≈ 67.6% full-MRZ, MIDV-LAIT ≈ 82.6%).
 
 ## Phase 9: Mobile export
 
-- [ ] ONNX export (opset ≥ 17, static shapes), `onnxsim`, parity test (logits and decoded strings).
-- [ ] INT8/FP16 quantization with the accuracy drop reported.
-- [ ] Latency/memory on desktop ORT, then on-device (Android/iOS harness, location decided later).
+- [x] ONNX export (opset 17, static spatial shapes, dynamic batch; no `onnxsim`, DEVIATIONS #28),
+      parity on probabilities, masks and decoded strings (`mrz.export`, tested on all three
+      architectures).
+- [x] INT8 (dynamic, MatMul/Gemm) export; accuracy drop measured by notebook 06 section 6.
+      FP16 is left to the mobile GPU/NPU delegates.
+- [ ] Latency on desktop ORT (notebook 06 section 7) → then on-device (Android/iOS harness).
+      Memory not measured yet.
 - [ ] `docs/MOBILE_PORTING.md` + golden fixtures for the rule-based stages and the CTC decode.
 
 ## Phase 10: Deferred

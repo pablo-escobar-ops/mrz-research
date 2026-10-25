@@ -55,7 +55,7 @@ from mrz.utils.config import StrictModel
 from mrz.utils.device import get_device
 from mrz.utils.logging import get_logger
 from mrz.utils.progress import bar
-from mrz.utils.run import RunContext, start_run
+from mrz.utils.run import RunContext, resolve_checkpoint, start_run
 from mrz.utils.seed import seed_everything
 from mrz.utils.training import infinite, param_groups
 
@@ -212,26 +212,6 @@ def _batches(cfg: OcrTrainConfig, paths: TrainPaths, codec: CtcCodec) -> Iterato
         yield next(streams[int(rng.choice(len(streams), p=probs))])
 
 
-def _resolve_checkpoint(value: str, runs_root: Path) -> Path:
-    """A checkpoint path, or ``best.pt`` of the latest run named ``value``.
-
-    Raises:
-        FileNotFoundError: if neither exists.
-    """
-    path = Path(value)
-    if path.suffix:
-        path = path if path.is_absolute() else runs_root / path
-        if path.is_file():
-            return path
-        raise FileNotFoundError(path)
-    runs = sorted(
-        p for p in runs_root.glob(f"*_{value}_*") if (p / "checkpoints/best.pt").is_file()
-    )
-    if not runs:
-        raise FileNotFoundError(f"no run named {value!r} with a best checkpoint in {runs_root}")
-    return runs[-1] / "checkpoints" / "best.pt"
-
-
 _SCHEDULE_KEYS = ("max_steps", "batch_size", "grad_accum", "optim")
 
 
@@ -257,7 +237,7 @@ def _initialise(model: MrzRecognizer, cfg: OcrTrainConfig, paths: TrainPaths) ->
         load_pretrained(model, ensure_openocr_checkpoint(cfg.model.variant, paths.weights_dir))
     else:
         assert cfg.init.checkpoint is not None
-        source = _resolve_checkpoint(cfg.init.checkpoint, paths.runs_root)
+        source = resolve_checkpoint(cfg.init.checkpoint, paths.runs_root)
         model.load_state_dict(load_checkpoint(source)["model"])
         logger.info("initialised from %s", source)
 

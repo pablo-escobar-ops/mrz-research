@@ -143,3 +143,57 @@ def compare_detection(
             }
         )
     return rows
+
+
+# End-to-end, Exp 2 (train MIDV-2020), Table IV: per-document means of full-MRZ accuracy, line
+# accuracy and CER, in %. {test set: {detector: {metric: value}}}
+E2E: Final[dict[str, dict[str, dict[str, float]]]] = {
+    "midv500": {
+        "dinov2_s": {"full_mrz_accuracy": 67.60, "line_accuracy": 78.72, "cer": 1.75},
+        "unet_r50": {"full_mrz_accuracy": 71.14, "line_accuracy": 79.50, "cer": 2.60},
+    },
+    "midvlait": {
+        "dinov2_s": {"full_mrz_accuracy": 82.62, "line_accuracy": 90.38, "cer": 0.33},
+        "unet_r50": {"full_mrz_accuracy": 86.77, "line_accuracy": 92.54, "cer": 0.27},
+    },
+}
+
+# Prior-work comparison on MIDV-500 (Sec. III): share of images with CER < 50%, in %.
+DETECTION_QUALITY: Final[dict[str, float]] = {"dinov2_s": 99.45, "unet_r50": 98.95}
+
+
+def compare_e2e(
+    dataset: str,
+    arch: str,
+    ours: dict[str, float],
+    intervals: dict[str, tuple[float, float]] | None = None,
+) -> list[dict[str, float | str | None]]:
+    """Rows ``{metric, ours, ours_low, ours_high, paper, gap}`` (in %) for a notebook table.
+
+    Args:
+        dataset: Test set name (``midv500`` or ``midvlait``).
+        arch: Our detector (``dinov2_s`` or ``mnv3_unet``).
+        ours: Per-document means as fractions (``E2EResult.headline()``).
+        intervals: Our bootstrap intervals as fractions, by metric.
+    """
+    reference = DETECTION_COUNTERPART.get(arch, arch)
+    paper = E2E.get(dataset, {}).get(reference, {})
+    rows: list[dict[str, float | str | None]] = []
+    for metric in ("full_mrz_accuracy", "line_accuracy", "cer"):
+        value = 100 * ours[metric]
+        target = paper.get(metric)
+        low, high = (intervals or {}).get(metric, (float("nan"), float("nan")))
+        rows.append(
+            {
+                "dataset": dataset,
+                "model": arch,
+                "paper_model": reference,
+                "metric": metric,
+                "ours": round(value, 2),
+                "ours_low": round(100 * low, 2),
+                "ours_high": round(100 * high, 2),
+                "paper": target,
+                "gap": None if target is None else round(value - target, 2),
+            }
+        )
+    return rows

@@ -116,6 +116,26 @@ def environment_info() -> dict[str, Any]:
     return info
 
 
+def resolve_checkpoint(value: str, runs_root: Path) -> Path:
+    """A checkpoint path, or ``best.pt`` of the latest run named ``value``.
+
+    Raises:
+        FileNotFoundError: if neither exists.
+    """
+    path = Path(value)
+    if path.suffix:
+        path = path if path.is_absolute() else runs_root / path
+        if path.is_file():
+            return path
+        raise FileNotFoundError(path)
+    runs = sorted(
+        p for p in runs_root.glob(f"*_{value}_*") if (p / "checkpoints/best.pt").is_file()
+    )
+    if not runs:
+        raise FileNotFoundError(f"no run named {value!r} with a best checkpoint in {runs_root}")
+    return runs[-1] / "checkpoints" / "best.pt"
+
+
 def find_resumable_run(runs_root: Path, name: str) -> RunContext | None:
     """Most recent run named ``name`` that has a resume checkpoint, if any."""
     candidates = sorted(
