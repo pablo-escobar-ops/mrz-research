@@ -40,6 +40,10 @@ Known annotation defects (flagged via `flags.format_ok = false`, never silently 
 - MIDV-LAIT `egy_passport_04`: `mrz_p1` has 43 characters.
 - Check digits are tracked in `flags.checks_ok`; rows that fail are still used for training and
   evaluation. Measured: all MIDV-500 and all well-formed MIDV-2020 records pass.
+- **MIDV-2020 phone photos carry an EXIF orientation** (e.g. `photo/aze_passport/10.jpg` is
+  stored 4032×2268 with orientation 6). Their `doc_quad` is in the *upright* (EXIF-applied)
+  frame, verified visually (2026-10-25). `imageio.image_size` applies the orientation so the
+  manifest size matches `read_bgr` (OpenCV `IMREAD_COLOR` rotates too).
 - **MIDV-LAIT `irq_passport_05` has a portrait template** with the MRZ rotated 90° CCW (vertical
   `mrz_p*` rectangles), while its per-frame document quads are in the passport's natural
   landscape orientation. Handled in `midvlait.parse_template` (`TemplateMrz.rotated_ccw`);
