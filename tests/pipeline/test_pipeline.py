@@ -1,6 +1,8 @@
 import numpy as np
 import pytest
 
+from mrz.ocr.codec import CtcCodec
+from mrz.ocr.wfst_decoder import RegexBiasedDecoder
 from mrz.pipeline.config import PipelineConfig
 from mrz.pipeline.pipeline import STAGES, MrzPipeline, StageTimes, check_lines
 from pipeline_fakes import BLOCK, INVALID, VALID, FakeDetector, ScriptedRecognizer
@@ -126,3 +128,28 @@ def test_threaded_and_serial_pipelines_agree(workers: int) -> None:
     with pipeline:
         readings = pipeline.read_many([_page()] * 3)
     assert all(r.lines == VALID for r in readings)
+
+
+class RecordingDecoder(RegexBiasedDecoder):
+    """Greedy decoding that records the grammar position of every line it is asked about."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.positions: list[tuple[int, int] | None] = []
+
+    def decode(self, probs, positions=None):  # type: ignore[no-untyped-def]
+        self.positions += list(positions or [])
+        return CtcCodec().decode(probs)
+
+
+def test_line_decoder_gets_line_positions_and_retries_on_invalid_checks() -> None:
+    decoder = RecordingDecoder()
+    texts = [*INVALID, "XX", "YY", "ZZ", *VALID]
+    recognizer = ScriptedRecognizer(texts)
+    pipeline = MrzPipeline(FakeDetector(), recognizer, PipelineConfig(workers=1), decoder)
+    reading = pipeline.read(_page())
+    # quad (2 lines) parses but fails its checks -> with a biased decoder that triggers the
+    # line-count retry (3 lines) before the rotated box (2 lines, valid).
+    assert [b[0] for b in recognizer.batches] == [2, 3, 2]
+    assert decoder.positions == [(0, 2), (1, 2), (0, 3), (1, 3), (2, 3), (0, 2), (1, 2)]
+    assert reading.valid and reading.candidate == "rotated"

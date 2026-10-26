@@ -202,6 +202,13 @@ U-Net 69.5 / 81.3 full-MRZ (per-image means).
 
 - Private-data fine-tuning (on-prem GPU box only) and evaluation on the target domain.
 - Improvements: checksum-aware post-processing, curved-document rectification, TD2 coverage.
+- [x] Regex biasing of the OCR (Shi et al., Microsoft, arXiv:2111.06738): regex → DFA compiler,
+      WFST Viterbi CTC decoder, ICAO line grammars, pipeline hook, notebook 07 (DEVIATIONS #30).
+      Local check with the zero-shot recognizer: +10.8 pt line accuracy (TESTING V15).
+- [ ] Run notebook 07 on Colab with the deployed recognizer; decide whether the biased decoder
+      replaces greedy CTC (accuracy vs. decoding cost; port to Kotlin/Swift if adopted).
+- [ ] Follow-up: encode the 7-3-1 check digits in the grammar (a check-digit automaton with
+      state = running sum mod 10), so only check-digit-valid readings survive.
 
 ---
 

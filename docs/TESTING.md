@@ -30,7 +30,7 @@ pytest -m "not slow" -q     # quick loop (skips model forward/backward and expor
 
 ## Test suite
 
-252 tests (2026-10-26). Markers (`pyproject.toml`): `slow` (model forward/backward, ONNX
+300 tests (2026-10-26). Markers (`pyproject.toml`): `slow` (model forward/backward, ONNX
 export; 18 tests), `gpu` (needs CUDA; skipped in CI), `data` (needs downloaded datasets;
 skipped when absent).
 
@@ -41,12 +41,12 @@ skipped when absent).
 | `geometry` | 30 | quad ordering (any order, tilted, upside down), block extraction incl. sub-pixel corners on rounded masks, line splitting (TD3 / TD1, rotated, blank fallback, forced line count), rectification |
 | `data` | 29 | dataset adapters on synthetic fixtures, manifests and splits (no leakage by document), EXIF-aware image sizes, reduced-scale JPEG decoding, FTP helpers |
 | `synth` | 13 | Syn-MRZ content validity and rendering (rendering tests skip without the OCR-B fonts) |
-| `ocr` | 24 | CTC codec, preprocessing, crop cache, datasets, model shapes, train/resume, evaluation protocol |
+| `ocr` | 68 | CTC codec, preprocessing, crop cache, datasets, model shapes, train/resume, evaluation protocol; regex → DFA compiler (agreement with `re`, ICAO specimens, OCR-error rejection), WFST decoder (greedy equivalence, bias fixes O/0, bias strength, hard constraint, pruning limits), regex-bias experiment harness |
 | `detect` | 29 | letterbox geometry, augmentation keeps image and mask aligned, losses, cache build / `ensure_cache`, models, train/resume |
-| `pipeline` | 25 | candidate rule with scripted backends (fallback, line-count retry, 180° retry, batching, threading), E2E scoring (hand-computed), paired tests, benchmark helpers, QA rendering |
+| `pipeline` | 26 | candidate rule with scripted backends (fallback, line-count retry, 180° retry, batching, threading), E2E scoring (hand-computed), paired tests, benchmark helpers, QA rendering |
 | `export` | 7 | ONNX export of all three architectures with PyTorch parity, static/dynamic batch, INT8 round trip, CPU batch default, latency helpers |
 | `utils` | 20 | config loading, checkpoints, run directories and provenance (sessions, freeze, dirty patch, input history), git info from any working directory |
-| `test_notebooks.py` | 22 | every notebook: no committed outputs, bootstrap cell verbatim, code parses, no functions/classes defined in notebooks |
+| `test_notebooks.py` | 25 | every notebook: no committed outputs, bootstrap cell verbatim, code parses, no functions/classes defined in notebooks |
 | `validation` (`data`) | 1 | V6 below, on real MIDV-LAIT frames |
 
 ## Validation log
@@ -72,9 +72,12 @@ described well enough to redo; anything that guards a claim in the docs is (or w
 | V12 | 2026-10-26 | Reduced-scale JPEG decoding for the detector cache | 60 MIDV-LAIT frames, full decode + resize vs `IMREAD_REDUCED_*` | 7.6 vs 29.5 ms/image, mean difference 0.4 grey levels, EXIF kept | Unit tests (`read_bgr_reduced`) |
 | V13 | 2026-10-26 | `ensure_cache` on real 4K frames | Built a MIDV-LAIT cache slice (every 5th record) | 136/136 usable frames cached, size check passed | Unit test (`ensure_cache` round trip); real-data check one-off |
 | V14 | 2026-10-26 | Notebook 06 results are internally consistent | Cross-checked against notebooks 03/05 outputs: test-set sizes, checkpoints, detector metrics, worst-case panels | Legit; found the TD3 → 3-line split failure (→ DEVIATIONS #29) and the `_nogit` run names | Results in `docs/RESULTS.md` |
+| V15 | 2026-10-26 | Regex biasing on real posteriors | Zero-shot OpenOCR SVTRv2-T on 658 MIDV-LAIT lines (every 2nd e2e-usable image, oracle masks), posteriors cached, greedy vs WFST decoding | All 1,360 LAIT ground-truth lines match their position grammar. Greedy 47.26% line acc / 6.59% CER; regex-biased 58.05% / 5.85% (alpha −2) — +10.8 pt line accuracy, −11% CER; saturated from alpha −0.25. A `ln 37` background collapsed to 2.13% (deletion penalty) → background cost 0, which reproduces greedy exactly. Pruning beam 10/32/8: 15 ms/line (5× faster) for −0.3 pt | Decoder and grammar unit tests; the real-data numbers are one-off (zero-shot model, not the deployed one) |
+| V16 | 2026-10-26 | Notebook 07 end to end | All code cells executed locally: MIDV-LAIT crop cache built for real and reused as stand-in for MIDV-2020 val / MIDV-500, zero-shot OCR and random detector as stand-in runs, trimmed set sizes | All cells ran. Grammar coverage 100% (1,314 LAIT lines). On 160 LAIT test lines the bias fixed 4 lines and broke none; `D->0` confusions vanished, `<->E` (filler vs letter inside a name) stayed: the grammar only fixes confusions across character classes. Python decoder ~25 ms/line. Stand-in tables are not results | One-off; notebook hygiene in `tests/test_notebooks.py` |
 
 ### Pending
 
+- Run notebook 07 on Colab: regex biasing with the deployed recognizer (DEVIATIONS #30).
 - Measure the line-count retry (DEVIATIONS #29): notebook 06 sections 1 and 3.
 - Notebook 03's crop-level test with the corrected protocol (DEVIATIONS #23) has never run.
 - INT8 OCR on the full test sets (the 449-image subset cannot resolve 1–2 point differences).
