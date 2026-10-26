@@ -1,0 +1,35 @@
+# On-prem workflow (docs/PRIVATE_RUNBOOK.md). Run from the bundle root:
+#   python -m mrz.private --config configs/private/onprem.yaml all
+# Relative paths are relative to the bundle root (the current directory).
+dataset_csv: private_data/dataset.csv   # the company CSV (templates/private_dataset_template.csv)
+images_root: private_data/images        # image_path in the CSV is relative to this folder
+workdir: work                           # work/onprem_only (never transfer), work/report (aggregates)
+models:                                 # shipped baselines (public data only)
+  ocr: models/ocr_baseline.pt
+  detector: models/detector_baseline.pt
+fonts_dir: fonts                        # OCR-B, only needed if ocr synth_fraction > 0
+pipeline_config: configs/pipeline/benchmark.yaml  # its `pipeline` section is used
+ocr_finetune_config: configs/private/ocr_finetune.yaml
+detector_finetune_config: configs/private/det_finetune.yaml
+detector_finetune_min_images: 200       # annotated training images needed to fine-tune the detector
+ocr_finetune_overrides: {}              # dotted overrides, e.g. {max_steps: 1500, batch_size: 32}
+detector_finetune_overrides: {}
+intake:
+  train_fraction: 0.70                  # paper Exp 3: 70/15/15 split by document
+  val_fraction: 0.15
+  split_seed: 0
+  finetune_subset: 1.0                  # share of training documents used (e.g. 0.25)
+  subset_seed: 0
+  default_capture: photo
+localize:
+  max_align_cer: 0.25
+  try_rotate_180: true
+benchmark:
+  regex_bias: true
+  decoder:
+    alpha: -2.0
+  batch_size: 64
+  workers: 2
+  end_to_end: true
+  e2e_batch_size: 4
+  io_workers: 2

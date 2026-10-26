@@ -350,6 +350,24 @@ class MrzPipeline:
         times.images += len(images)
         return best
 
+    def read_blocks(
+        self,
+        image: npt.NDArray[np.uint8],
+        blocks: Sequence[tuple[Candidate, Quad]],
+        n_lines: int,
+        times: StageTimes | None = None,
+    ) -> list[MrzReading]:
+        """Read given block quads of one image with a fixed line count (one OCR batch).
+
+        Used to align known MRZ texts with an image (``mrz.private.localize``): every block is
+        split into ``n_lines`` lines, cropped, recognised and decoded like in ``read_many``.
+        """
+        times = times if times is not None else StageTimes()
+        jobs = [_Job(0, kind, block, n_lines) for kind, block in blocks]
+        with times.stage("lines"):
+            jobs = self._map(lambda job: self._prepare(job, image), jobs)
+        return self._recognise(jobs, times)
+
     def line_inputs(self, images: Sequence[npt.NDArray[np.uint8]]) -> npt.NDArray[np.float32]:
         """OCR inputs ``(N, 3, H, W)`` of the first-choice candidate of each image.
 

@@ -1,0 +1,21 @@
+# Stage 3 (paper Sec. II-C: "fine-tune on private data"): SVTRv2-T from the shipped stage-2
+# checkpoint on the private training subset. Run on-prem by `python -m mrz.private finetune-ocr`,
+# which sets init.checkpoint to the bundle's baseline model and the cache paths.
+# NOT IN PAPER: lr, steps, patience, no synthetic batches (DEVIATIONS #31).
+extends: ../ocr/base.yaml
+name: ocr_svtrv2_t_stage3_private
+init:
+  checkpoint: models/ocr_baseline.pt   # overridden with the absolute bundle path
+optim:
+  lr: 5.0e-5               # half of stage 2: start from a good model, small private set
+max_steps: 3000
+eval_every: 250
+patience: 4                # stop after 1,000 steps without a better private-val line accuracy
+data:
+  synth_fraction: 0.0      # offline-safe; > 0 renders Syn-MRZ and needs the OCR-B fonts (fonts/)
+  train:
+    - dataset: private
+      splits: [train]      # the fine-tuning subset (intake.finetune_subset, by document)
+  val:
+    - dataset: private
+      splits: [val]

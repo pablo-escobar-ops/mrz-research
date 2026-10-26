@@ -30,7 +30,7 @@ pytest -m "not slow" -q     # quick loop (skips model forward/backward and expor
 
 ## Test suite
 
-300 tests (2026-10-26). Markers (`pyproject.toml`): `slow` (model forward/backward, ONNX
+318 tests (2026-10-26). Markers (`pyproject.toml`): `slow` (model forward/backward, ONNX
 export; 18 tests), `gpu` (needs CUDA; skipped in CI), `data` (needs downloaded datasets;
 skipped when absent).
 
@@ -46,7 +46,8 @@ skipped when absent).
 | `pipeline` | 26 | candidate rule with scripted backends (fallback, line-count retry, 180° retry, batching, threading), E2E scoring (hand-computed), paired tests, benchmark helpers, QA rendering |
 | `export` | 7 | ONNX export of all three architectures with PyTorch parity, static/dynamic batch, INT8 round trip, CPU batch default, latency helpers |
 | `utils` | 20 | config loading, checkpoints, run directories and provenance (sessions, freeze, dirty patch, input history), git info from any working directory |
-| `test_notebooks.py` | 25 | every notebook: no committed outputs, bootstrap cell verbatim, code parses, no functions/classes defined in notebooks |
+| `test_notebooks.py` | 28 | every notebook: no committed outputs, bootstrap cell verbatim, code parses, no functions/classes defined in notebooks |
+| `private` | 15 | intake (validation reasons, document split, nested subsets), localization (annotated / aligned / failed), leak scan (lines, numbers, names, ids, file names), bundle build + verify + tamper, shipped configs |
 | `validation` (`data`) | 1 | V6 below, on real MIDV-LAIT frames |
 
 ## Validation log
@@ -75,7 +76,11 @@ described well enough to redo; anything that guards a claim in the docs is (or w
 | V15 | 2026-10-26 | Regex biasing on real posteriors | Zero-shot OpenOCR SVTRv2-T on 658 MIDV-LAIT lines (every 2nd e2e-usable image, oracle masks), posteriors cached, greedy vs WFST decoding | All 1,360 LAIT ground-truth lines match their position grammar. Greedy 47.26% line acc / 6.59% CER; regex-biased 58.05% / 5.85% (alpha −2) — +10.8 pt line accuracy, −11% CER; saturated from alpha −0.25. A `ln 37` background collapsed to 2.13% (deletion penalty) → background cost 0, which reproduces greedy exactly. Pruning beam 10/32/8: 15 ms/line (5× faster) for −0.3 pt | Decoder and grammar unit tests; the real-data numbers are one-off (zero-shot model, not the deployed one) |
 | V16 | 2026-10-26 | Notebook 07 end to end | All code cells executed locally: MIDV-LAIT crop cache built for real and reused as stand-in for MIDV-2020 val / MIDV-500, zero-shot OCR and random detector as stand-in runs, trimmed set sizes | All cells ran. Grammar coverage 100% (1,314 LAIT lines). On 160 LAIT test lines the bias fixed 4 lines and broke none; `D->0` confusions vanished, `<->E` (filler vs letter inside a name) stayed: the grammar only fixes confusions across character classes. Python decoder ~25 ms/line. Stand-in tables are not results | One-off; notebook hygiene in `tests/test_notebooks.py` |
 
+| V17 | 2026-10-26 | On-prem bundle end to end | Built a real bundle zip from a commit (36 MB), unpacked it, ran `verify_bundle.py` (181 files, 0 problems) and every `python -m mrz.private` step from the unpacked bundle with MIDV-LAIT as stand-in company data (170 images, 34 documents, half with MRZ corners, one invalid row), stand-in models, tiny CPU step counts | Intake 170/171 rows (invalid row counted by reason), document split 24/5/5, subset 0.5 → 12 training documents; annotated images localized, crops + detector cache built; recognizer and detector fine-tuned from the shipped checkpoints; benchmark tables and paired tests; ONNX parity 22/22 lines. Leak scan passed after every step, and failed (naming only the file) when an MRZ line was injected into `report/`. Found and fixed: runs inside a bundle had no commit (`_nogit`) → `git_info` falls back to the bundle manifest | Unit tests `tests/private` (intake, localization, leak scan, bundle build/verify/tamper, configs); the full run is one-off |
+
 ### Pending
+
+- Build the bundle (notebook 08), run it on the company machine, record `report/` in RESULTS.
 
 - Run notebook 07 on Colab: regex biasing with the deployed recognizer (DEVIATIONS #30).
 - Measure the line-count retry (DEVIATIONS #29): notebook 06 sections 1 and 3.
