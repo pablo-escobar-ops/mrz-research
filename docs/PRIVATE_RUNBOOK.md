@@ -1,0 +1,155 @@
+# On-prem runbook: fine-tune and benchmark on proprietary data
+
+This bundle fine-tunes the MRZ reader on the company's own documents and measures **baseline
+vs fine-tuned** on held-out documents. It runs entirely on the company machine.
+
+> **Privacy rules (non-negotiable).** Company images and MRZ text never leave the machine.
+> Everything containing them is written under `work/onprem_only/`. Only `work/report/` may be
+> copied off the machine: it holds aggregate numbers only, and every step re-scans it for
+> MRZ lines, document numbers, names, document ids and file names from the company CSV
+> (`python -m mrz.private scan`). Never copy `work/onprem_only/`, the CSV or the images.
+
+## 0. What is in the bundle
+
+| Path | What |
+|---|---|
+| `src/`, `configs/`, `docs/`, `tests/` | the code at commit `BUNDLE_MANIFEST.json → git.sha` |
+| `models/ocr_baseline.pt` | SVTRv2-T recognizer trained on public data (MIDV-2020) |
+| `models/detector_baseline.pt` | MobileNetV3 U-Net MRZ detector trained on public data |
+| `fonts/` | OCR-B (only if present; needed only for synthetic training batches) |
+| `templates/private_dataset_template.csv` | the data format, with a fictitious ICAO specimen row |
+| `configs/private/onprem.yaml` | all settings of this workflow |
+| `verify_bundle.py`, `BUNDLE_MANIFEST.json` | integrity check (sha256 of every file) |
+
+## 1. Machine requirements
+
+- Python 3.10–3.13, 64-bit. Linux or Windows.
+- An NVIDIA GPU with ≥ 8 GB is strongly recommended (CUDA build of PyTorch). On CPU,
+  fine-tuning works but takes roughly 20–50× longer; start with a small subset.
+- Disk: about 3× the size of the company images, plus 2 GB.
+- RAM: 16 GB.
+
+## 2. Unpack, verify, install
+
+```bash
+unzip mrz_onprem_<sha>.zip && cd mrz_onprem_<sha>
+python verify_bundle.py                    # must print "0 problems" (standard library only)
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+```
+
+**With internet access** (PyPI):
+
+```bash
+# PyTorch first, matching the machine's CUDA (https://pytorch.org/get-started/locally/), e.g.:
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+pip install -e ".[train,export]"
+```
+
+**Offline**: build a wheelhouse on a machine with internet access **and the same OS, Python
+version and CPU architecture**, copy it over, then install from it:
+
+```bash
+# on the connected machine, from the bundle root:
+pip download -d wheelhouse torch torchvision --index-url https://download.pytorch.org/whl/cu124
+pip download -d wheelhouse ".[train,export]"
+# on the company machine:
+pip install --no-index --find-links wheelhouse torch torchvision
+pip install --no-index --find-links wheelhouse -e ".[train,export]"
+```
+
+Then check the environment (writes `work/report/env.json`):
+
+```bash
+python -m mrz.private verify      # same integrity check, from Python
+python -m mrz.private env
+```
+
+## 3. Prepare the company data (the only manual step)
+
+Put the images under `private_data/images/` and write `private_data/dataset.csv` in the
+format of `templates/private_dataset_template.csv` (UTF-8, header row, one row per image):
+
+| column | required | content |
+|---|---|---|
+| `image_path` | yes | path of the image, relative to `private_data/images/` |
+| `doc_id` | yes | identity of the **physical document**: all photos of the same passport/ID card share it. Used to split train/val/test by document, so no document is both trained and tested on |
+| `mrz_line1`, `mrz_line2` | yes | the ground-truth MRZ lines exactly as printed, `<` as filler (TD3: 2×44, TD2: 2×36) |
+| `mrz_line3` | ID cards | third line of TD1 cards (3×30) |
+| `capture` | no | `photo` (default), `scan_upright`, `scan_rotated`, `frame` |
+| `mrz_quad` | no | MRZ block corners `x1 y1 x2 y2 x3 y3 x4 y4`: top-left, top-right, bottom-right, bottom-left of the text block in pixels (as the image is displayed). Needed only to fine-tune the detector (≥ 200 annotated training images) |
+
+Notes:
+- The MRZ text usually comes from the document database; it must be the **true** MRZ, not an
+  OCR result.
+- Images whose MRZ is cut off or unreadable may stay in: the benchmark measures them too.
+- Rows with problems are skipped and **counted** in `work/report/intake.json` (by reason,
+  never by content). Fix and re-run until the counts look right.
+- Paths are configurable in `configs/private/onprem.yaml` (`dataset_csv`, `images_root`).
+
+## 4. Choose the settings
+
+In `configs/private/onprem.yaml`:
+- `intake.finetune_subset`: share of the **training documents** used for fine-tuning
+  (1.0 = all; 0.25 = a quarter, chosen at random by document with `subset_seed`). The test
+  documents are the same whatever the subset, so runs with different subsets are comparable.
+- `intake.train_fraction` / `val_fraction`: 0.70 / 0.15 (test 0.15), as the reference paper.
+- `ocr_finetune_overrides`: e.g. `{max_steps: 1500, batch_size: 32}` for a small GPU.
+
+## 5. Run
+
+From the bundle root, each step on its own or everything at once:
+
+```bash
+python -m mrz.private all                  # = the steps below in order
+```
+
+| Step | Command | Time (GPU, ~5k images) | Output |
+|---|---|---|---|
+| environment | `python -m mrz.private env` | seconds | `report/env.json` |
+| intake | `python -m mrz.private intake` | 1 min | `report/intake.json` |
+| localize + caches | `python -m mrz.private prepare` | 10–30 min | `report/prepare.json` |
+| fine-tune recognizer | `python -m mrz.private finetune-ocr` | 1–3 h (resumable) | `report/finetune_ocr.json` |
+| fine-tune detector | `python -m mrz.private finetune-det` | 1–2 h, only with `mrz_quad` | `report/finetune_det.json` |
+| benchmark | `python -m mrz.private benchmark` | 20–60 min | `report/benchmark.json`, `report/benchmark.md` |
+| ONNX export | `python -m mrz.private export` | minutes | `report/export.json`, models in `onprem_only/onnx/` |
+
+Interrupted fine-tuning resumes from its last checkpoint when the step is run again.
+
+What happens:
+- **prepare** finds the MRZ lines in each image. With `mrz_quad` it uses the given corners.
+  Otherwise the baseline detector proposes candidates; each is read by the baseline recognizer,
+  and the candidate closest to the known text is kept if its error rate is ≤ 25%
+  (`localize.max_align_cer`). `report/prepare.json` lists how many images were localized each
+  way per split. Images that cannot be localized still count in the end-to-end benchmark.
+- **benchmark** compares, on the **test documents** only:
+  1. recognizer accuracy on the MRZ line crops: baseline vs fine-tuned, with plain and
+     regex-biased decoding;
+  2. the whole pipeline on the full images: baseline vs fine-tuned (+ regex-biased).
+  Each number has a 95% confidence interval over documents, and paired tests say whether the
+  differences are significant.
+
+## 6. What to bring back
+
+Only `work/report/` - after `python -m mrz.private scan` passes:
+
+```bash
+python -m mrz.private scan               # must end with "leak scan passed"
+```
+
+It contains: `env.json`, `intake.json`, `prepare.json`, `finetune_ocr.json`,
+`finetune_det.json`, `benchmark.json`, `benchmark.md`, `export.json`. Aggregate numbers only.
+
+The fine-tuned models (`work/onprem_only/runs/*/checkpoints/best.pt`, `onprem_only/onnx/`) were
+trained on company data: whether they may leave the premises is a company decision.
+
+## 7. Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `verify_bundle.py` reports changed/missing files | re-transfer the zip; do not edit files in the bundle |
+| intake: many rows "image file not found" | `image_path` must be relative to `images_root` |
+| intake: "line count/length matches no ICAO layout" | MRZ lines with spaces or missing fillers; one line per column |
+| prepare: few `aligned` images | very hard images, or MRZ text not matching the image; check a few on-prem |
+| finetune-ocr: CUDA out of memory | `ocr_finetune_overrides: {batch_size: 32}` (or 16) |
+| finetune-ocr on CPU too slow | `finetune_subset: 0.25` and `ocr_finetune_overrides: {max_steps: 1000}` |
+| scan fails | a report file contains identifying text: do not transfer; report the file name |

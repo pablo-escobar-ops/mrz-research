@@ -1,0 +1,381 @@
+"""``python -m mrz.private --config configs/private/onprem.yaml <step>`` (on the company machine).
+
+Steps (``all`` runs them in order; each is idempotent or resumable):
+
+=================  =========================================================================
+``verify``         check the bundle's files against ``BUNDLE_MANIFEST.json`` (sha256)
+``env``            environment report (Python, packages, GPU, CPU, disk)
+``intake``         validate the company CSV, split by document, take the fine-tuning subset
+``prepare``        localize MRZ lines, build line-crop (and detector) caches
+``finetune-ocr``   fine-tune the recognizer on the training subset (resumable)
+``finetune-det``   fine-tune the detector, only if enough images have annotated MRZ corners
+``benchmark``      baseline vs fine-tuned on the test documents (crops + end to end)
+``export``         ONNX export of the fine-tuned models + PyTorch parity
+``scan``           check ``report/`` for identifying content (run after every step anyway)
+=================  =========================================================================
+
+Layout under ``workdir``: ``onprem_only/`` (MRZ text, crops, runs, predictions: never transfer)
+and ``report/`` (aggregates only, leak-scanned: the only thing to bring back).
+"""
+
+import argparse
+import json
+import shutil
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from pydantic import Field
+
+from mrz.private.benchmark import PrivateBenchmarkConfig
+from mrz.private.intake import IntakeConfig
+from mrz.private.localize import LocalizeConfig
+from mrz.utils.config import StrictModel, load_config
+from mrz.utils.logging import configure_logging, get_logger
+
+logger = get_logger(__name__)
+
+
+class ModelsConfig(StrictModel):
+    """Shipped baseline checkpoints (public data only)."""
+
+    ocr: Path
+    detector: Path
+
+
+class OnPremConfig(StrictModel):
+    """``configs/private/onprem.yaml``."""
+
+    dataset_csv: Path
+    images_root: Path
+    workdir: Path = Path("work")
+    models: ModelsConfig
+    fonts_dir: Path = Path("fonts")
+    pipeline_config: Path = Path("configs/pipeline/benchmark.yaml")
+    ocr_finetune_config: Path = Path("configs/private/ocr_finetune.yaml")
+    detector_finetune_config: Path = Path("configs/private/det_finetune.yaml")
+    detector_finetune_min_images: int = 200
+    ocr_finetune_overrides: dict[str, Any] = Field(default_factory=dict)
+    detector_finetune_overrides: dict[str, Any] = Field(default_factory=dict)
+    intake: IntakeConfig = Field(default_factory=IntakeConfig)
+    localize: LocalizeConfig = Field(default_factory=LocalizeConfig)
+    benchmark: PrivateBenchmarkConfig = Field(default_factory=PrivateBenchmarkConfig)
+
+
+@dataclass(frozen=True, slots=True)
+class Layout:
+    """Paths under the work directory."""
+
+    workdir: Path
+
+    @property
+    def onprem(self) -> Path:
+        """Everything that must stay on the machine."""
+        return self.workdir / "onprem_only"
+
+    @property
+    def report(self) -> Path:
+        """Aggregates only: the transferable output."""
+        return self.workdir / "report"
+
+    @property
+    def samples(self) -> Path:
+        """Validated samples (MRZ text)."""
+        return self.onprem / "samples.jsonl"
+
+    @property
+    def manifest(self) -> Path:
+        """Manifest of the localized samples."""
+        return self.onprem / "manifests" / "private.jsonl"
+
+    @property
+    def crops_root(self) -> Path:
+        """Line-crop caches."""
+        return self.onprem / "crops"
+
+    @property
+    def det_root(self) -> Path:
+        """Detector caches."""
+        return self.onprem / "det_cache"
+
+    @property
+    def runs(self) -> Path:
+        """Fine-tuning run directories."""
+        return self.onprem / "runs"
+
+
+# --- steps ------------------------------------------------------------------------------------
+
+
+def step_verify(cfg: OnPremConfig, lay: Layout) -> None:
+    """Bundle integrity (sha256 of every file against ``BUNDLE_MANIFEST.json``)."""
+    from mrz.bundle import verify_bundle
+
+    problems = verify_bundle(Path.cwd())
+    _report(cfg, lay, "verify", {"bundle_ok": not problems, "problems": problems})
+    if problems:
+        raise SystemExit(f"bundle verification failed: {problems[:5]}")
+
+
+def step_env(cfg: OnPremConfig, lay: Layout) -> None:
+    """Environment report."""
+    from mrz.export.benchmark import cpu_info
+    from mrz.utils.provenance import git_info
+    from mrz.utils.run import environment_info
+
+    lay.workdir.mkdir(parents=True, exist_ok=True)
+    usage = shutil.disk_usage(lay.workdir)
+    payload = {
+        **environment_info(),
+        "cpu": cpu_info(),
+        "disk_free_gb": round(usage.free / 1e9, 1),
+        "git": git_info(),
+        "bundle": _bundle_info(),
+    }
+    _report(cfg, lay, "env", payload)
+
+
+def step_intake(cfg: OnPremConfig, lay: Layout) -> None:
+    """Validate the CSV, split by document, write the on-prem sample list."""
+    from mrz.private.intake import intake, write_samples
+
+    result = intake(cfg.dataset_csv, cfg.images_root, cfg.intake)
+    write_samples(result.samples, lay.samples)
+    _report(cfg, lay, "intake", result.report)
+
+
+def _pipeline(cfg: OnPremConfig, detector: Path, recognizer: Path, decoder: Any = None) -> Any:
+    from mrz.pipeline.bench import BenchmarkConfig
+    from mrz.pipeline.pipeline import MrzPipeline
+    from mrz.pipeline.torch_backend import load_torch_detector, load_torch_recognizer
+
+    pipeline_cfg = load_config(cfg.pipeline_config, BenchmarkConfig).pipeline
+    return MrzPipeline(
+        load_torch_detector(detector), load_torch_recognizer(recognizer), pipeline_cfg, decoder
+    )
+
+
+def step_prepare(cfg: OnPremConfig, lay: Layout) -> None:
+    """Localize lines with the baselines; build crop (and detector) caches."""
+    from mrz.data.manifest import write_manifest
+    from mrz.detect.cache import build_det_cache
+    from mrz.ocr.crops import build_crop_cache
+    from mrz.private.intake import read_samples
+    from mrz.private.localize import crop_records, detector_records, localize
+    from mrz.utils.provenance import write_sidecar
+
+    samples = [s for s in read_samples(lay.samples) if s.split != "unassigned"]
+    with _pipeline(cfg, cfg.models.detector, cfg.models.ocr) as pipeline:
+        items, report = localize(samples, cfg.images_root, pipeline, cfg.localize)
+    write_manifest([i.record for i in items], lay.manifest)
+    write_sidecar(lay.manifest, {"records": len(items)})
+    crops = build_crop_cache(crop_records(items), cfg.images_root, lay.crops_root / "private")
+    report["line_crops"] = len(crops)
+    det = [r for r in detector_records(items) if r.split in ("train", "val")]
+    report["detector_annotated_train_val"] = len(det)
+    if len(det) >= cfg.detector_finetune_min_images:
+        build_det_cache(det, cfg.images_root, lay.det_root / "private")
+        report["detector_cache"] = "built"
+    else:
+        report["detector_cache"] = (
+            f"skipped: {len(det)} annotated train/val images < {cfg.detector_finetune_min_images}"
+        )
+    _report(cfg, lay, "prepare", report)
+
+
+def step_finetune_ocr(cfg: OnPremConfig, lay: Layout) -> None:
+    """Fine-tune the recognizer from the shipped baseline (resumable)."""
+    from mrz.ocr import train as ocr_train
+
+    overrides = {"init.checkpoint": str(cfg.models.ocr.resolve()), **cfg.ocr_finetune_overrides}
+    train_cfg = load_config(cfg.ocr_finetune_config, ocr_train.OcrTrainConfig, overrides)
+    paths = ocr_train.TrainPaths(
+        runs_root=lay.runs,
+        crops_root=lay.crops_root,
+        fonts_dir=cfg.fonts_dir.resolve(),
+        weights_dir=lay.onprem / "weights",
+    )
+    run = ocr_train.train(train_cfg, paths)
+    metrics = json.loads((run.root / "metrics.json").read_text(encoding="utf-8"))
+    _report(cfg, lay, "finetune_ocr", {"run": run.run_id, "config": train_cfg.name, **metrics})
+
+
+def step_finetune_det(cfg: OnPremConfig, lay: Layout) -> None:
+    """Fine-tune the detector, only if the detector cache could be built."""
+    if not (lay.det_root / "private" / "index.jsonl").is_file():
+        _report(cfg, lay, "finetune_det", {"skipped": "not enough annotated MRZ corners"})
+        return
+    from mrz.detect import train as det_train
+
+    overrides = {
+        "init_checkpoint": str(cfg.models.detector.resolve()),
+        **cfg.detector_finetune_overrides,
+    }
+    train_cfg = load_config(cfg.detector_finetune_config, det_train.DetTrainConfig, overrides)
+    run = det_train.train(
+        train_cfg, det_train.DetTrainPaths(runs_root=lay.runs, cache_root=lay.det_root)
+    )
+    metrics = json.loads((run.root / "metrics.json").read_text(encoding="utf-8"))
+    _report(cfg, lay, "finetune_det", {"run": run.run_id, "config": train_cfg.name, **metrics})
+
+
+def _finetuned(cfg: OnPremConfig, lay: Layout) -> tuple[Path, Path]:
+    """Best fine-tuned (recognizer, detector); the detector falls back to the baseline."""
+    from mrz.detect import train as det_train
+    from mrz.ocr import train as ocr_train
+    from mrz.utils.run import resolve_checkpoint
+
+    ocr_name = load_config(cfg.ocr_finetune_config, ocr_train.OcrTrainConfig).name
+    ocr = resolve_checkpoint(ocr_name, lay.runs)
+    det_name = load_config(cfg.detector_finetune_config, det_train.DetTrainConfig).name
+    try:
+        det = resolve_checkpoint(det_name, lay.runs)
+    except FileNotFoundError:
+        det = cfg.models.detector
+    return ocr, det
+
+
+def step_benchmark(cfg: OnPremConfig, lay: Layout) -> None:
+    """Baseline vs fine-tuned on the test documents (aggregates only)."""
+    from mrz.data.manifest import read_manifest
+    from mrz.pipeline.bench import BenchmarkConfig
+    from mrz.private.benchmark import e2e_benchmark, markdown, ocr_benchmark
+    from mrz.private.report import write_text
+
+    ft_ocr, ft_det = _finetuned(cfg, lay)
+    bench = cfg.benchmark
+    report: dict[str, Any] = {
+        "models": {
+            "baseline": {"ocr": cfg.models.ocr.name, "detector": cfg.models.detector.name},
+            "finetuned": {"ocr": ft_ocr.parent.parent.name, "detector": ft_det.parent.parent.name},
+        },
+        "ocr": ocr_benchmark(
+            {"baseline": cfg.models.ocr, "finetuned": ft_ocr}, lay.crops_root / "private", bench
+        ),
+    }
+    if bench.end_to_end:
+        systems = {
+            "baseline": (cfg.models.detector, cfg.models.ocr, False),
+            "finetuned": (ft_det, ft_ocr, False),
+        }
+        if bench.regex_bias:
+            systems["finetuned+regex"] = (ft_det, ft_ocr, True)
+        pipeline_cfg = load_config(cfg.pipeline_config, BenchmarkConfig).pipeline
+        report["end_to_end"] = e2e_benchmark(
+            read_manifest(lay.manifest),
+            cfg.images_root,
+            systems,
+            pipeline_cfg,
+            bench,
+            lay.onprem / "predictions",
+        )
+    write_text(lay.report, "benchmark.md", markdown(report))
+    _report(cfg, lay, "benchmark", report)
+
+
+def step_export(cfg: OnPremConfig, lay: Layout) -> None:
+    """ONNX export of the fine-tuned models + parity on test line crops."""
+    from mrz.export import onnx as onnx_export
+    from mrz.export.parity import recognizer_parity
+    from mrz.ocr.crops import read_index, select_crops
+    from mrz.ocr.data import CropDataset
+    from mrz.ocr.preprocess import to_input
+    from mrz.pipeline.backends import OrtDetector, OrtRecognizer
+    from mrz.pipeline.torch_backend import load_torch_detector, load_torch_recognizer
+
+    ft_ocr, ft_det = _finetuned(cfg, lay)
+    out = lay.onprem / "onnx"
+    rec = load_torch_recognizer(ft_ocr, amp=False)
+    ocr_path = onnx_export.export_recognizer(rec, out / "ocr_finetuned.onnx")
+    det = load_torch_detector(ft_det, amp=False)
+    det_path = onnx_export.export_detector(det, out / "detector.onnx")
+    crops = select_crops(read_index(lay.crops_root / "private"), splits=["test"])[:32]
+    payload: dict[str, Any] = {
+        "ocr_onnx_mb": round(onnx_export.file_size_mb(ocr_path), 2),
+        "detector_onnx_mb": round(onnx_export.file_size_mb(det_path), 2),
+        "detector_onnx_input": OrtDetector(det_path, providers=["CPUExecutionProvider"]).input_size,
+    }
+    if crops:
+        import numpy as np
+
+        from mrz.ocr.bias_eval import load_recognizer
+
+        _, spec, window = load_recognizer(ft_ocr)
+        dataset = CropDataset(crops, {"private": lay.crops_root / "private"}, None, window, spec)
+
+        lines = np.stack([to_input(dataset.load(i), rec.spec) for i in range(len(crops))])
+        ort = OrtRecognizer(ocr_path, providers=["CPUExecutionProvider"])
+        parity = recognizer_parity(rec, ort, lines)
+        payload["ocr_parity"] = {
+            "lines": parity.n,
+            "max_abs_diff": parity.max_abs_diff,
+            "agreement": parity.agreement,
+        }
+    _report(cfg, lay, "export", payload)
+
+
+def step_scan(cfg: OnPremConfig, lay: Layout) -> None:
+    """Fail if ``report/`` contains identifying content."""
+    from mrz.private.report import assert_no_leaks
+
+    n = assert_no_leaks(lay.report, cfg.dataset_csv)
+    logger.info("leak scan passed: %d report files contain no identifying content", n)
+
+
+STEPS: dict[str, Callable[[OnPremConfig, Layout], None]] = {
+    "verify": step_verify,
+    "env": step_env,
+    "intake": step_intake,
+    "prepare": step_prepare,
+    "finetune-ocr": step_finetune_ocr,
+    "finetune-det": step_finetune_det,
+    "benchmark": step_benchmark,
+    "export": step_export,
+    "scan": step_scan,
+}
+ALL = ("env", "intake", "prepare", "finetune-ocr", "finetune-det", "benchmark", "export", "scan")
+
+
+# --- helpers ------------------------------------------------------------------------------------
+
+
+def _report(cfg: OnPremConfig, lay: Layout, name: str, payload: Any) -> None:
+    """Write an aggregate report file, then leak-scan the whole report directory."""
+    from mrz.private.report import write_json
+
+    write_json(lay.report, name, payload)
+    if cfg.dataset_csv.is_file():
+        step_scan(cfg, lay)
+
+
+def _bundle_info() -> dict[str, Any] | None:
+    manifest = Path.cwd() / "BUNDLE_MANIFEST.json"
+    if not manifest.is_file():
+        return None
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    return {k: data.get(k) for k in ("bundle", "created", "git", "models")}
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point."""
+    parser = argparse.ArgumentParser(prog="python -m mrz.private", description=__doc__)
+    parser.add_argument("--config", type=Path, default=Path("configs/private/onprem.yaml"))
+    parser.add_argument("step", choices=[*STEPS, "all"])
+    args = parser.parse_args(argv)
+    cfg = load_config(args.config, OnPremConfig)
+    lay = Layout(cfg.workdir)
+    lay.onprem.mkdir(parents=True, exist_ok=True)
+    configure_logging(log_file=lay.onprem / "onprem.log")
+    from mrz.utils.seed import seed_everything
+
+    seed_everything(0)
+    for step in ALL if args.step == "all" else (args.step,):
+        logger.info("=== step %s", step)
+        STEPS[step](cfg, lay)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,269 @@
+"""Intake of the company dataset: one CSV row per image, validated, split by document.
+
+Input contract (``templates/private_dataset_template.csv``):
+
+| column | required | meaning |
+|---|---|---|
+| ``image_path`` | yes | image file, relative to the images root |
+| ``doc_id`` | yes | identity of the physical document (same document, several photos -> same id) |
+| ``mrz_line1``, ``mrz_line2`` | yes | ground-truth MRZ lines, exactly as printed (``<`` fillers) |
+| ``mrz_line3`` | TD1 only | third line of ID cards |
+| ``capture`` | no | ``photo`` (default), ``scan_upright``, ``scan_rotated``, ``frame`` |
+| ``mrz_quad`` | no | MRZ block corners ``x1 y1 ... x4 y4`` (TL, TR, BR, BL; see below) |
+
+``mrz_quad`` is in pixels of the image as displayed (EXIF orientation applied), around all MRZ
+lines. It enables detector fine-tuning; without it, lines are located by the baseline models.
+
+Rows that fail validation are excluded and **counted** (never printed with their content).
+Splits are by document (paper, Exp 3: 70/15/15). The fine-tuning subset is a seeded share of
+the *training documents*; the remaining training documents are marked ``unassigned`` and not
+used. Identifiers written anywhere are hashes: company file names and document ids can
+themselves be personal data.
+"""
+
+import csv
+import hashlib
+import math
+from collections import Counter
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from pydantic import Field, model_validator
+
+from mrz.core.alphabet import is_mrz_text
+from mrz.core.errors import MrzFormatError
+from mrz.core.formats import infer_format
+from mrz.core.parse import parse_mrz
+from mrz.data.imageio import image_size
+from mrz.data.schema import Capture, QuadT, Split
+from mrz.utils.config import StrictModel
+from mrz.utils.logging import get_logger
+from mrz.utils.progress import track
+
+logger = get_logger(__name__)
+
+REQUIRED_COLUMNS = ("image_path", "doc_id", "mrz_line1", "mrz_line2")
+OPTIONAL_COLUMNS = ("mrz_line3", "capture", "mrz_quad")
+_CAPTURES: frozenset[str] = frozenset({"photo", "scan_upright", "scan_rotated", "frame"})
+
+
+class IntakeConfig(StrictModel):
+    """Split and subset settings (``configs/private/onprem.yaml``: ``intake``)."""
+
+    train_fraction: float = Field(0.70, gt=0, lt=1)  # paper Exp 3: 70/15/15 by document
+    val_fraction: float = Field(0.15, gt=0, lt=1)
+    split_seed: int = 0
+    finetune_subset: float = Field(1.0, gt=0, le=1)  # share of training documents used
+    subset_seed: int = 0
+    default_capture: Capture = "photo"
+
+    @model_validator(mode="after")
+    def _check_fractions(self) -> "IntakeConfig":
+        if self.train_fraction + self.val_fraction >= 1:
+            raise ValueError("train_fraction + val_fraction must leave a test share")
+        return self
+
+
+class PrivateSample(StrictModel):
+    """One validated image of the company dataset (on-prem file only: contains MRZ text)."""
+
+    sample_id: str  # hash of the image path
+    image_path: str  # relative to the images root
+    image_width: int
+    image_height: int
+    doc_key: str  # hash of the company document id
+    texts: tuple[str, ...]
+    mrz_format: str
+    checks_ok: bool
+    capture: Capture
+    mrz_quad: QuadT | None = None
+    split: Split = "unassigned"
+
+
+def stable_hash(value: str, salt: str = "") -> str:
+    """Short, stable, non-reversible-in-practice identifier (first 16 hex digits of SHA-256)."""
+    return hashlib.sha256(f"{salt}:{value}".encode()).hexdigest()[:16]
+
+
+def _parse_quad(text: str) -> QuadT:
+    values = [float(v) for v in text.replace(",", " ").split()]
+    if len(values) != 8:
+        raise ValueError("mrz_quad needs 8 numbers")
+    pts = [(values[i], values[i + 1]) for i in range(0, 8, 2)]
+    return (pts[0], pts[1], pts[2], pts[3])
+
+
+@dataclass(frozen=True, slots=True)
+class IntakeResult:
+    """Validated samples and an aggregate report (no MRZ text, no identifiers)."""
+
+    samples: list[PrivateSample]
+    report: dict[str, Any]
+
+
+def read_rows(csv_path: Path) -> list[dict[str, str]]:
+    """CSV rows as dicts (UTF-8, header required).
+
+    Raises:
+        ValueError: if a required column is missing.
+    """
+    with csv_path.open(encoding="utf-8-sig", newline="") as fh:
+        reader = csv.DictReader(fh)
+        missing = [c for c in REQUIRED_COLUMNS if c not in (reader.fieldnames or [])]
+        if missing:
+            raise ValueError(f"{csv_path.name} lacks required columns {missing}")
+        return [dict(row) for row in reader]
+
+
+def validate_row(row: dict[str, str], images_root: Path, default_capture: Capture) -> PrivateSample:
+    """One CSV row -> sample.
+
+    Raises:
+        ValueError: with a short, content-free reason (used as an aggregate category).
+    """
+    rel = (row.get("image_path") or "").strip()
+    doc_id = (row.get("doc_id") or "").strip()
+    if not rel or not doc_id:
+        raise ValueError("missing image_path or doc_id")
+    texts = tuple(
+        t.strip().upper()
+        for t in (row.get("mrz_line1"), row.get("mrz_line2"), row.get("mrz_line3"))
+        if t and t.strip()
+    )
+    if not all(is_mrz_text(t) for t in texts):
+        raise ValueError("characters outside the MRZ alphabet")
+    try:
+        fmt = infer_format(texts)
+        checks_ok = parse_mrz(texts).is_valid
+    except MrzFormatError as exc:
+        raise ValueError("line count/length matches no ICAO layout") from exc
+    path = images_root / rel
+    if not path.is_file():
+        raise ValueError("image file not found")
+    try:
+        width, height = image_size(path)
+    except ValueError as exc:
+        raise ValueError("image unreadable") from exc
+    capture = (row.get("capture") or "").strip() or default_capture
+    if capture not in _CAPTURES:
+        raise ValueError("unknown capture value")
+    quad_text = (row.get("mrz_quad") or "").strip()
+    try:
+        quad = _parse_quad(quad_text) if quad_text else None
+    except ValueError as exc:
+        raise ValueError("malformed mrz_quad") from exc
+    return PrivateSample(
+        sample_id=stable_hash(rel, "image"),
+        image_path=rel.replace("\\", "/"),
+        image_width=width,
+        image_height=height,
+        doc_key=stable_hash(doc_id, "doc"),
+        texts=texts,
+        mrz_format=fmt.value,
+        checks_ok=checks_ok,
+        capture=capture,
+        mrz_quad=quad,
+    )
+
+
+def _ranked(keys: Iterable[str], salt: str) -> list[str]:
+    return sorted(set(keys), key=lambda k: hashlib.sha256(f"{salt}:{k}".encode()).hexdigest())
+
+
+def assign_splits(samples: Sequence[PrivateSample], config: IntakeConfig) -> list[PrivateSample]:
+    """Document-level train/val/test split, then the fine-tuning subset of training documents."""
+    docs = _ranked((s.doc_key for s in samples), f"split:{config.split_seed}")
+    n_train = round(config.train_fraction * len(docs))
+    n_val = round(config.val_fraction * len(docs))
+    split_of: dict[str, Split] = {}
+    for i, doc in enumerate(docs):
+        split_of[doc] = "train" if i < n_train else "val" if i < n_train + n_val else "test"
+    train_docs = _ranked(
+        (d for d, s in split_of.items() if s == "train"), f"subset:{config.subset_seed}"
+    )
+    keep = set(train_docs[: math.ceil(config.finetune_subset * len(train_docs))])
+    for doc in train_docs:
+        if doc not in keep:
+            split_of[doc] = "unassigned"  # outside the fine-tuning subset: not used
+    return [s.model_copy(update={"split": split_of[s.doc_key]}) for s in samples]
+
+
+def check_no_leakage(samples: Sequence[PrivateSample]) -> None:
+    """Every document in exactly one split.
+
+    Raises:
+        ValueError: if a document appears in two splits.
+    """
+    splits: dict[str, set[str]] = {}
+    for s in samples:
+        splits.setdefault(s.doc_key, set()).add(s.split)
+    leaked = sum(len(v) > 1 for v in splits.values())
+    if leaked:
+        raise ValueError(f"{leaked} documents appear in more than one split")
+
+
+def intake(csv_path: Path, images_root: Path, config: IntakeConfig) -> IntakeResult:
+    """Validate, deduplicate, split and summarize the company dataset."""
+    rows = read_rows(csv_path)
+    samples: list[PrivateSample] = []
+    problems: Counter[str] = Counter()
+    seen: set[str] = set()
+    for row in track(rows, "intake", len(rows), "row"):
+        try:
+            sample = validate_row(row, images_root, config.default_capture)
+        except ValueError as exc:
+            problems[str(exc)] += 1
+            continue
+        if sample.sample_id in seen:
+            problems["duplicate image_path"] += 1
+            continue
+        seen.add(sample.sample_id)
+        samples.append(sample)
+    samples = assign_splits(samples, config)
+    check_no_leakage(samples)
+    report = summarize(samples, rows=len(rows), problems=problems, config=config)
+    logger.info("intake: %d of %d rows usable", len(samples), len(rows))
+    return IntakeResult(samples, report)
+
+
+def summarize(
+    samples: Sequence[PrivateSample],
+    rows: int = 0,
+    problems: Counter[str] | None = None,
+    config: IntakeConfig | None = None,
+) -> dict[str, Any]:
+    """Aggregate counts only (safe to transfer)."""
+    by_split_docs: dict[str, set[str]] = {}
+    for s in samples:
+        by_split_docs.setdefault(s.split, set()).add(s.doc_key)
+    return {
+        "rows": rows,
+        "usable_images": len(samples),
+        "excluded_rows": dict(problems or {}),
+        "documents": len({s.doc_key for s in samples}),
+        "images_by_split": dict(Counter(s.split for s in samples)),
+        "documents_by_split": {k: len(v) for k, v in by_split_docs.items()},
+        "images_by_format": dict(Counter(s.mrz_format for s in samples)),
+        "images_by_capture": dict(Counter(s.capture for s in samples)),
+        "check_digits_valid_share": round(
+            sum(s.checks_ok for s in samples) / max(1, len(samples)), 4
+        ),
+        "with_mrz_quad": sum(s.mrz_quad is not None for s in samples),
+        "config": None if config is None else config.model_dump(mode="json"),
+    }
+
+
+def write_samples(samples: Iterable[PrivateSample], path: Path) -> None:
+    """On-prem JSON Lines (contains MRZ text: never transfer)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as fh:
+        for s in samples:
+            fh.write(s.model_dump_json() + "\n")
+
+
+def read_samples(path: Path) -> list[PrivateSample]:
+    """Read ``write_samples`` output."""
+    with path.open(encoding="utf-8") as fh:
+        return [PrivateSample.model_validate_json(line) for line in fh if line.strip()]

@@ -201,6 +201,13 @@ U-Net 69.5 / 81.3 full-MRZ (per-image means).
 ## Phase 10: Deferred
 
 - Private-data fine-tuning (on-prem GPU box only) and evaluation on the target domain.
+- [x] On-prem bundle (`mrz.private`, `mrz.bundle`, notebook 08, `docs/PRIVATE_RUNBOOK.md`,
+      DEVIATIONS #31): data contract + intake (document split, fine-tuning subset), line
+      localization, recognizer (+ optional detector) fine-tune, baseline-vs-fine-tuned benchmark
+      (crops + end to end, greedy + regex), ONNX export, aggregate-only reports with a leak scan,
+      integrity-checked zip. Verified end to end from an unpacked bundle (TESTING V17).
+- [ ] Build the bundle with notebook 08, transfer it, run it on the company machine; record the
+      returned `report/` in `docs/RESULTS.md`.
 - Improvements: checksum-aware post-processing, curved-document rectification, TD2 coverage.
 - [x] Regex biasing of the OCR (Shi et al., Microsoft, arXiv:2111.06738): regex → DFA compiler,
       WFST Viterbi CTC decoder, ICAO line grammars, pipeline hook, notebook 07 (DEVIATIONS #30).

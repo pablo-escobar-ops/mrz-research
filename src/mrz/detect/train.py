@@ -41,7 +41,7 @@ from mrz.utils.config import StrictModel
 from mrz.utils.device import get_device
 from mrz.utils.logging import get_logger
 from mrz.utils.progress import bar
-from mrz.utils.run import RunContext, start_run
+from mrz.utils.run import RunContext, resolve_checkpoint, start_run
 from mrz.utils.seed import seed_everything
 from mrz.utils.training import infinite, param_groups, worker_init
 
@@ -93,6 +93,9 @@ class DetTrainConfig(StrictModel):
     log_every: int = 50
     eval_batch_size: int = 32
     amp: bool = True
+    # Fine-tuning: start from this checkpoint's weights (a best.pt path, or a run name whose
+    # latest best.pt is used) instead of the ImageNet / DINOv2 initialisation.
+    init_checkpoint: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,7 +207,13 @@ def train(cfg: DetTrainConfig, paths: DetTrainPaths, resume: bool = True) -> Run
 
     # Resuming loads every weight from last.pt, so pretrained weights are only fetched once.
     model_cfg = cfg.model.model_copy(update={"pretrained": cfg.model.pretrained and not resumed})
+    if cfg.init_checkpoint is not None:
+        model_cfg = model_cfg.model_copy(update={"pretrained": False})
     model = build_detector(model_cfg).to(device)
+    if cfg.init_checkpoint is not None and not resumed:
+        source = resolve_checkpoint(cfg.init_checkpoint, paths.runs_root)
+        model.load_state_dict(load_checkpoint(source)["model"])
+        logger.info("initialised from %s", source)
     logger.info(
         "%s: %.2fM parameters, %.2fM trainable; %d steps (%d per epoch)",
         cfg.model.arch,

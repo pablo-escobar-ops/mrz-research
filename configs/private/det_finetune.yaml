@@ -1,0 +1,17 @@
+# Optional detector fine-tune (only with annotated MRZ corners; see docs/PRIVATE_RUNBOOK.md):
+# MobileNetV3 U-Net from the shipped baseline on the private training subset.
+# Run on-prem by `python -m mrz.private finetune-detector`, which sets init_checkpoint.
+# NOT IN PAPER: lr, epochs (DEVIATIONS #31).
+extends: ../detect/mnv3_unet.yaml
+name: det_mnv3_unet_private
+init_checkpoint: models/detector_baseline.pt   # overridden with the absolute bundle path
+epochs: 10
+optim:
+  lr: 1.0e-4
+data:
+  train:
+    - dataset: private
+      splits: [train]
+  val:
+    - dataset: private
+      splits: [val]

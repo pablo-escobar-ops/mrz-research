@@ -32,6 +32,7 @@ init checkpoint hash in `inputs.json`.
 | Experiment | Notebook / config | Status | Results |
 |---|---|---|---|
 | Regex biasing of the OCR (Shi et al., Microsoft; DEVIATIONS #30) | 07 / `configs/ocr/regex_bias.yaml` | **pending** Colab run with the deployed recognizer | Local indication only (zero-shot recognizer, 658 MIDV-LAIT lines, TESTING V15): greedy 47.26% line accuracy / 6.59% CER → biased 58.05% / 5.85%. Paper (passport MRZ, its own recognizer): CER 8.5% → 5.4% |
+| Proprietary data: baseline vs fine-tuned (Exp 3; DEVIATIONS #31) | bundle from 08, `python -m mrz.private all` on-prem / `configs/private/onprem.yaml` | **pending**: bundle to be built and run on the company machine | Record here only the returned, leak-scanned `report/` (aggregates): bundle commit, `finetune_subset`, `benchmark.md` tables. Paper (its private set, Exp 3): OCR 96.43% full MRZ / 0.09% CER; end to end U-Net 96.42% / 0.42% CER |
 
 ## Data artefacts
 

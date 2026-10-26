@@ -60,14 +60,31 @@ def git_info(repo: Path | None = None) -> dict[str, Any]:
             (``src/mrz/..``), not the working directory: on Colab the notebook runs in
             ``/content`` while the code lives in ``/content/mrz-research``. ``dirty`` only
             counts tracked files (an editable install adds untracked build metadata).
+
+    An on-prem bundle (``mrz.bundle``) has no ``.git``: then the commit comes from its
+    ``BUNDLE_MANIFEST.json`` and ``dirty`` means "a bundled file changed since packaging".
     """
     repo = repo or REPO_ROOT
     sha = _git(repo, "rev-parse", "HEAD")
+    if sha is None and (repo / BUNDLE_MANIFEST).is_file():
+        return _bundle_git_info(repo)
     status = _git(repo, "status", "--porcelain", "--untracked-files=no")
     return {
         "sha": sha.strip() if sha else None,
         "dirty": bool(status.strip()) if status is not None else None,
     }
+
+
+BUNDLE_MANIFEST = "BUNDLE_MANIFEST.json"
+
+
+def _bundle_git_info(root: Path) -> dict[str, Any]:
+    manifest = json.loads((root / BUNDLE_MANIFEST).read_text(encoding="utf-8"))
+    changed = any(
+        not (root / rel).is_file() or sha256_file(root / rel) != expected
+        for rel, expected in manifest.get("files", {}).items()
+    )
+    return {"sha": manifest.get("git", {}).get("sha"), "dirty": changed, "source": "bundle"}
 
 
 def git_diff(repo: Path | None = None) -> str:

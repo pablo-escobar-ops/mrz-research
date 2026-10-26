@@ -61,6 +61,8 @@ mrz-research/
 │   ├── pipeline/               # end-to-end inference (torch + onnxruntime backends)
 │   ├── export/                 # ONNX export, quantization, parity, latency benchmark
 │   ├── utils/                  # logging, seeding, config loading, device, run dirs, checkpoints
+│   ├── private/                # on-prem proprietary-data workflow (python -m mrz.private)
+│   ├── bundle.py               # builds/verifies the on-prem zip (notebook 08)
 │   └── colab.py                # runtime helpers used by notebooks (Drive, paths, env report)
 ├── notebooks/                  # thin .ipynb drivers: bootstrap cell + config + function calls
 ├── tests/                      # pytest, mirrors src/mrz/, runs locally on CPU without datasets
