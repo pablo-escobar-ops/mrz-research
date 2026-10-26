@@ -30,7 +30,7 @@ def mask_iou(pred: BoolMask, gt: BoolMask) -> float:
     union = np.logical_or(pred, gt).sum()
     if union == 0:
         return 1.0
-    return float(np.logical_and(pred, gt).sum() / union)
+    return float(np.logical_and(pred, gt).sum()) / float(union)
 
 
 def binarize(prob: npt.NDArray[np.floating], threshold: float = 0.5) -> BoolMask:
