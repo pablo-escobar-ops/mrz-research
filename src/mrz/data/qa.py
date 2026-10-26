@@ -32,7 +32,7 @@ def draw_record(record: ManifestRecord, raw_root: Path, max_side: int = 1024) ->
     thickness = max(2, round(max(image.shape[:2]) / 400))
 
     def pts(quad: Sequence[Sequence[float]]) -> npt.NDArray[np.int32]:
-        return np.round(np.asarray(quad) * factor).astype(np.int32)
+        return np.asarray(np.round(np.asarray(quad) * factor), dtype=np.int32)
 
     cv2.polylines(image, [pts(record.doc_quad)], True, _BLUE, thickness)
     cv2.circle(image, tuple(int(v) for v in pts(record.doc_quad)[0]), 3 * thickness, _BLUE, -1)

@@ -92,10 +92,10 @@ def line_block(quads: Sequence[Quad], pad: float = 0.0) -> Quad:
     along, down = reading_axes(quads[0])
     points = np.concatenate([as_quad(q) for q in quads])
     a, d = points @ along, points @ down
-    a0, a1 = a.min(), a.max()
-    d0, d1 = d.min() - pad, d.max() + pad
+    a0, a1 = float(np.min(a)), float(np.max(a))
+    d0, d1 = float(np.min(d)) - pad, float(np.max(d)) + pad
     corners = [(a0, d0), (a1, d0), (a1, d1), (a0, d1)]
-    return as_quad([ca * along + cd * down for ca, cd in corners])
+    return as_quad(np.array([ca * along + cd * down for ca, cd in corners]))
 
 
 def is_inside(quad: Quad, width: float, height: float, margin: float = 0.0) -> bool:

@@ -103,9 +103,12 @@ def _refine(
     lo = max(0, int(centre - params.window * pitch))
     hi = min(len(profile), int(np.ceil(centre + params.window * pitch)))
     window = profile[lo:hi]
-    if window.size == 0 or window.max() <= 0:
+    if window.size == 0:
         return None
-    runs = _runs(window >= params.profile_threshold * window.max())
+    peak = float(np.max(window))
+    if peak <= 0:
+        return None
+    runs = _runs(window >= params.profile_threshold * peak)
     if not runs:
         return None
     # The run with the most ink, discounted by its distance to the expected centre.
