@@ -70,8 +70,10 @@ Raw archives are too big for Drive (MIDV-2020 is 123 GB in total, MIDV-500 33 GB
 3. write manifests to `MyDrive/mrz/data/manifests/<dataset>.jsonl` (+ `.summary.json`).
 4. derived training caches, rebuilt deterministically from the raw archives: OCR line crops
    (`MyDrive/mrz/data/crops/<dataset>.tar`, notebook 02) and detector images downscaled to a
-   640 px longer side with their MRZ quads (`MyDrive/mrz/data/det_cache/<dataset>.tar`,
-   notebook 04; ~2–2.5 GB estimated, to be measured).
+   640 px longer side with their MRZ quads. The detector cache is **not stored on Drive** (it
+   would hold the raw images a second time, ~2.5 GB): `mrz.detect.cache.ensure_cache` builds it
+   on the VM disk at session start from the raw archive, decoding JPEGs at 1/2–1/8 scale
+   (8 MP frame: 7.6 ms instead of 29.5 ms). Delete any old `MyDrive/mrz/data/det_cache/` folder.
 
 ## Manifest counts vs. paper (Table I)
 

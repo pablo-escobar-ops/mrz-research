@@ -7,7 +7,7 @@ import pytest
 from mrz.data.datasets.common import looks_like_mrz_line
 from mrz.data.datasets.midv2020 import _wanted
 from mrz.data.ftp import _safe_join, parse_md5_list
-from mrz.data.imageio import decode_to_jpeg, image_size, read_bgr
+from mrz.data.imageio import decode_to_jpeg, image_size, read_bgr, read_bgr_reduced
 
 
 @pytest.mark.parametrize("ext", [".jpg", ".png", ".tif"])
@@ -40,6 +40,31 @@ def test_image_size_applies_exif_orientation(
     assert image_size(path) == expected
     height, width = read_bgr(path).shape[:2]  # the size every consumer of the manifest decodes
     assert (width, height) == expected
+
+
+@pytest.mark.parametrize(
+    ("ext", "minimum", "factor"),
+    [(".jpg", 640, 4), (".jpg", 1000, 2), (".jpg", 300, 8), (".jpg", 3000, 1), (".png", 300, 1)],
+)
+def test_read_bgr_reduced(tmp_path: Path, ext: str, minimum: int, factor: int) -> None:
+    path = tmp_path / f"r{ext}"
+    ys, xs = np.mgrid[0:1500, 0:2600]
+    cv2.imwrite(str(path), np.stack([xs % 256, ys % 256, (xs // 10) % 256], 2).astype(np.uint8))
+    image, got = read_bgr_reduced(path, 2600, minimum)
+    assert got == factor
+    assert image.shape == (-(-1500 // factor), -(-2600 // factor), 3)
+    assert max(image.shape[:2]) >= min(minimum, 2600)
+
+
+def test_read_bgr_reduced_applies_exif_orientation(tmp_path: Path) -> None:
+    from PIL import Image
+
+    path = tmp_path / "o.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (1600, 800)).save(path, exif=exif.tobytes())
+    image, factor = read_bgr_reduced(path, 1600, 400)
+    assert factor == 4 and image.shape[:2] == (400, 200)  # upright: 800 x 1600 / 4
 
 
 def test_decode_to_jpeg() -> None:

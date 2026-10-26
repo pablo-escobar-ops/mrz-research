@@ -6,6 +6,10 @@ Every detection-usable image is therefore resized once so its longer side is ``m
 pixels. Masks are not stored: they are rasterised from the quad after augmentation
 (``mrz.detect.augment``), which keeps image and target exactly aligned.
 
+The cache is derived from the raw archives and lives only on the VM disk: ``ensure_cache``
+builds it at session start (JPEGs are decoded at reduced scale, so this takes minutes). It is
+not stored on Drive, where it would duplicate the raw images.
+
 Layout of a cache (one directory per dataset)::
 
     <cache_root>/<dataset>/cache.json        DetCacheConfig used to build it
@@ -23,10 +27,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from mrz.data.imageio import read_bgr
-from mrz.data.manifest import detection_usable, e2e_usable, subsample_clips
+from mrz.data.imageio import read_bgr_reduced
+from mrz.data.manifest import detection_usable, e2e_usable, read_manifest, subsample_clips
+from mrz.data.prepare import DatasetName, restore_raw
 from mrz.data.schema import Capture, Dataset, ManifestRecord, QuadT, Sensitivity, Split
-from mrz.utils.archive import pack_directory, unpack
 from mrz.utils.config import StrictModel
 from mrz.utils.logging import get_logger
 from mrz.utils.progress import track
@@ -81,10 +85,15 @@ def _cache_record(
     name = _file_name(record.image_id)
     target = out_dir / "images" / name
     if not target.is_file():
-        image = read_bgr(raw_root / record.image_path)
-        if image.shape[:2] != (record.image_height, record.image_width):
+        image, factor = read_bgr_reduced(
+            raw_root / record.image_path,
+            max(record.image_width, record.image_height),
+            config.max_side,
+        )
+        expected = (-(-record.image_height // factor), -(-record.image_width // factor))
+        if image.shape[:2] != expected:
             raise ValueError(f"{record.image_id}: image size differs from the manifest")
-        if (width, height) != (record.image_width, record.image_height):
+        if (width, height) != (image.shape[1], image.shape[0]):
             image = np.asarray(
                 cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA), np.uint8
             )
@@ -183,23 +192,28 @@ def select_samples(
     return subsample_clips(kept, clip_frame_stride)
 
 
-def archive_cache(cache_dir: Path, archive_dir: Path) -> Path:
-    """Pack a cache into ``archive_dir/<dataset>.tar`` (persistent storage, e.g. Drive)."""
-    return pack_directory(cache_dir, archive_dir / f"{cache_dir.name}.tar")
+def ensure_cache(
+    name: DatasetName,
+    cache_root: Path,
+    raw_root: Path,
+    raw_archives: Path,
+    manifests_dir: Path,
+    config: DetCacheConfig | None = None,
+) -> Path:
+    """The detector cache of a dataset on local disk, built from the raw data if missing.
 
+    The cache is derived data and is not stored on Drive (it would duplicate the raw archive):
+    the raw archive is unpacked to ``raw_root`` (``mrz.data.prepare.restore_raw``) and the
+    images listed in ``manifests_dir/<name>.jsonl`` are resized into ``cache_root/<name>``.
+    With reduced JPEG decoding this takes a few minutes per session for MIDV-2020.
 
-def restore_cache(name: str, cache_root: Path, archive_dir: Path) -> Path:
-    """Unpack ``archive_dir/<name>.tar`` into ``cache_root`` unless the cache is already there.
-
-    Raises:
-        FileNotFoundError: if neither the cache nor its archive exists.
+    Returns:
+        ``cache_root/<name>``.
     """
     cache_dir = cache_root / name
     if (cache_dir / "index.jsonl").is_file():
         logger.info("detector cache %s already present", cache_dir)
         return cache_dir
-    archive = archive_dir / f"{name}.tar"
-    if not archive.is_file():
-        raise FileNotFoundError(f"no detector cache for {name}: build it with notebook 04 first")
-    unpack(archive, cache_root)
+    restore_raw(name, raw_root, raw_archives)
+    build_det_cache(read_manifest(manifests_dir / f"{name}.jsonl"), raw_root, cache_dir, config)
     return cache_dir
