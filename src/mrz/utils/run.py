@@ -36,6 +36,7 @@ _TRACKED_PACKAGES = (
     "onnxruntime",
 )
 _LAST_CHECKPOINT = Path("checkpoints") / "last.pt"
+_REPO_ROOT = Path(__file__).resolve().parents[3]  # src/mrz/utils/run.py -> repository root
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +78,15 @@ class RunContext:
 
 
 def git_info(repo: Path | None = None) -> dict[str, Any]:
-    """Commit sha and dirty flag of the code that is running (None values outside git)."""
+    """Commit sha and dirty flag of the code that is running (None values outside git).
+
+    Args:
+        repo: Repository to inspect. Default: the checkout this package is imported from
+            (``src/mrz/..``), not the working directory: on Colab the notebook runs in
+            ``/content`` while the code lives in ``/content/mrz-research``. ``dirty`` only
+            counts tracked files (an editable install adds untracked build metadata).
+    """
+    repo = repo or _REPO_ROOT
 
     def _git(*args: str) -> str | None:
         try:
@@ -88,7 +97,7 @@ def git_info(repo: Path | None = None) -> dict[str, Any]:
             return None
         return out.stdout.strip()
 
-    status = _git("status", "--porcelain")
+    status = _git("status", "--porcelain", "--untracked-files=no")
     return {"sha": _git("rev-parse", "HEAD"), "dirty": bool(status) if status is not None else None}
 
 

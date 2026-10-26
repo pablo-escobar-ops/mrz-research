@@ -58,13 +58,20 @@ def load_test_records(manifests_dir: Path, name: str, stride: int = 1) -> list[M
 
 
 def ablation_configs(base: PipelineConfig) -> dict[str, PipelineConfig]:
-    """Candidate-rule variants: quad only, the paper's rule, and the rule + 180-degree retry."""
+    """Candidate-rule variants around ``base`` (``default`` is ``base`` itself).
+
+    * ``paper``: the paper's rule only (quad, rotated box if the checks fail; no retries).
+    * ``quad_only``: ``base`` without the rotated-box fallback.
+    * ``default``: ``base`` (paper rule + line-count retry).
+    * ``default_rotate_180``: ``base`` + the final upside-down retry.
+    """
     return {
-        "quad_only": base.model_copy(update={"rotated_fallback": False, "try_rotate_180": False}),
-        "paper": base.model_copy(update={"rotated_fallback": True, "try_rotate_180": False}),
-        "paper_rotate_180": base.model_copy(
-            update={"rotated_fallback": True, "try_rotate_180": True}
+        "paper": base.model_copy(
+            update={"rotated_fallback": True, "line_count_retry": False, "try_rotate_180": False}
         ),
+        "quad_only": base.model_copy(update={"rotated_fallback": False, "try_rotate_180": False}),
+        "default": base,
+        "default_rotate_180": base.model_copy(update={"try_rotate_180": True}),
     }
 
 
@@ -84,6 +91,8 @@ def result_row(result: E2EResult, **labels: str) -> dict[str, float | str]:
             "valid_checks": round(100 * result.outcomes["valid_rate"], 2),
             # NaN: not timed (e.g. a re-scored subset of an earlier run).
             "fallback": round(100 * result.outcomes.get("fallback_rate", _NAN), 2),
+            "line_retry": round(100 * result.outcomes.get("line_retry_rate", _NAN), 2),
+            "line_retry_kept": round(100 * result.outcomes["used_line_count_retry"], 2),
             "ocr_lines_per_image": round(result.outcomes.get("ocr_lines_per_image", _NAN), 2),
             "ms_per_image": round(result.timing.get("wall", _NAN), 1),
         }

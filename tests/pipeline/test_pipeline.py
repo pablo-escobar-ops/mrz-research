@@ -43,9 +43,47 @@ def test_invalid_quad_reading_falls_back_to_the_rotated_box() -> None:
 
 def test_the_better_invalid_reading_is_kept() -> None:
     worse = (VALID[0], "L898902C36UTO7408122F1204159ZE184226B<<<<<<<")  # unparseable length
-    pipeline, _ = _pipeline([*INVALID, *worse])
+    pipeline, _ = _pipeline([*INVALID, *worse], line_count_retry=False)
     reading = pipeline.read(_page())
     assert reading.candidate == "quad" and reading.lines == INVALID and not reading.valid
+
+
+TD1 = (
+    "I<UTOD231458907<<<<<<<<<<<<<<<",
+    "7408122F1204159UTO<<<<<<<<<<<6",
+    "ERIKSSON<<ANNA<MARIA<<<<<<<<<<",
+)
+GARBAGE = ("P<UTOERIKSS", "L898902C36UTO")  # matches no ICAO layout
+
+
+def test_unparseable_reading_retries_the_other_line_count() -> None:
+    # The page's block (aspect ~14) splits into 2 lines; their reading does not parse, so the
+    # same quad is read again as 3 lines, before the rotated box is tried.
+    pipeline, recognizer = _pipeline([*GARBAGE, *TD1])
+    times = StageTimes()
+    reading = pipeline.read(_page(), times)
+    assert [b[0] for b in recognizer.batches] == [2, 3]
+    assert reading.lines == TD1 and reading.valid and reading.candidate == "quad"
+    assert reading.line_count_retry and len(reading.line_quads) == 3
+    assert times.line_retries == 1
+
+
+def test_line_count_retry_runs_once_per_block_then_the_fallback() -> None:
+    garbage3 = ("XX", "YY", "ZZ")
+    pipeline, recognizer = _pipeline([*GARBAGE, *garbage3, *VALID])
+    times = StageTimes()
+    reading = pipeline.read(_page(), times)
+    # quad (2 lines) -> quad as 3 lines -> rotated box (2 lines, valid: no retry needed)
+    assert [b[0] for b in recognizer.batches] == [2, 3, 2]
+    assert reading.candidate == "rotated" and reading.valid and not reading.line_count_retry
+    assert times.line_retries == 1
+
+
+def test_line_count_retry_can_be_disabled() -> None:
+    pipeline, recognizer = _pipeline([*GARBAGE, *VALID], line_count_retry=False)
+    reading = pipeline.read(_page())
+    assert [b[0] for b in recognizer.batches] == [2, 2]
+    assert reading.candidate == "rotated"
 
 
 def test_fallback_can_be_disabled() -> None:

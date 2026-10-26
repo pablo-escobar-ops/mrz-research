@@ -1,6 +1,6 @@
 # End-to-end benchmark (notebook 06): mrz.pipeline.bench.BenchmarkConfig.
 # Paper, Sec. II-D: mask threshold 0.5, aspect >= 7.5 -> 2 lines, quad first and rotated box if
-# the check digits fail. Everything else is NOT IN PAPER (DEVIATIONS #24-28).
+# the check digits fail. Everything else is NOT IN PAPER (DEVIATIONS #24-29).
 name: bench_pipeline
 seed: 0
 ocr_run: ocr_svtrv2_t_stage2_midv2020     # latest run of that name -> checkpoints/best.pt
@@ -28,7 +28,8 @@ pipeline:
   ocr_margin_x: 0.3        # = configs/ocr/base.yaml data.eval_window
   ocr_margin_y: 0.15
   rotated_fallback: true   # paper
-  try_rotate_180: false    # NOT IN PAPER; measured in the ablation
+  try_rotate_180: false    # NOT IN PAPER; hurt MIDV-LAIT in the 2026-10-26 ablation
+  line_count_retry: true   # NOT IN PAPER (#29): retry 2 <-> 3 lines if no ICAO layout parses
   workers: 2               # Colab: 2 vCPUs
 batch_size: 8
 io_workers: 2

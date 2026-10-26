@@ -6,6 +6,12 @@ the better reading. "Better" (NOT IN PAPER): all checks valid, then more valid c
 then a parseable layout, then the higher mean character confidence. With ``try_rotate_180``
 (NOT IN PAPER) a still-invalid best block is finally read upside down.
 
+Line-count retry (NOT IN PAPER, ``line_count_retry``): the paper picks 2 or 3 lines from the
+block's aspect ratio, which fails under steep perspective or a mask that also covers text
+above the MRZ (a TD3 block split into 3 garbage lines). A reading whose lines match no ICAO
+layout is therefore retried on the same block with the other line count, before moving on to
+the next candidate block.
+
 ``read_many`` processes a batch of images the way a server or an evaluation would: one batched
 detector call, geometry on a thread pool, and one batched OCR call per candidate round, so the
 fallback costs OCR time only for the images that need it. ``read`` is the single-image (mobile)
@@ -59,6 +65,7 @@ class MrzReading:
         block: Block quad in source pixels.
         line_quads: Line quads in source pixels.
         failure: Why nothing was read (``empty_mask``, ``degenerate_block``), else ``None``.
+        line_count_retry: The lines come from the line-count retry, not the aspect rule.
     """
 
     lines: tuple[str, ...] = ()
@@ -70,6 +77,7 @@ class MrzReading:
     block: Quad | None = None
     line_quads: tuple[Quad, ...] = ()
     failure: str | None = None
+    line_count_retry: bool = False
 
     def score(self) -> tuple[bool, int, bool, float]:
         """Ranking key of the candidate rule (higher is better)."""
@@ -85,6 +93,7 @@ class StageTimes:
     images: int = 0
     ocr_lines: int = 0
     fallbacks: int = 0  # images that needed more than one candidate round
+    line_retries: int = 0  # line-count retries (readings that matched no ICAO layout)
 
     @contextmanager
     def stage(self, name: str) -> Iterator[None]:
@@ -119,6 +128,7 @@ class _Job:
     image: int
     candidate: Candidate
     block: Quad
+    n_lines: int | None = None  # forced line count (line-count retry); None: aspect rule
     line_quads: tuple[Quad, ...] = ()
     inputs: list[npt.NDArray[np.float32]] = field(default_factory=list)
     failure: str | None = None
@@ -204,7 +214,7 @@ class MrzPipeline:
         """Split ``job.block`` into lines and build the OCR inputs (runs on worker threads)."""
         cfg = self.config
         try:
-            split = split_lines(image, job.block, self._split)
+            split = split_lines(image, job.block, self._split, job.n_lines)
             crops = [
                 rectify(image, quad, self._line_height, cfg.ocr_margin_x, cfg.ocr_margin_y).image
                 for quad in split.quads
@@ -247,6 +257,7 @@ class MrzPipeline:
                         n_valid_checks=n_checks,
                         block=job.block,
                         line_quads=job.line_quads,
+                        line_count_retry=job.n_lines is not None,
                     )
                 )
         return readings
@@ -266,13 +277,14 @@ class MrzPipeline:
         if not images:
             return []
         candidates = self.detect(images, times)
-        queues: list[list[tuple[Candidate, Quad]]] = []
+        # Per image: (candidate, block, forced line count or None for the aspect rule).
+        queues: list[list[tuple[Candidate, Quad, int | None]]] = []
         for c in candidates:
-            queue: list[tuple[Candidate, Quad]] = []
+            queue: list[tuple[Candidate, Quad, int | None]] = []
             if c.quad is not None:
-                queue.append(("quad", c.quad))
+                queue.append(("quad", c.quad, None))
             if c.rotated is not None and (c.quad is None or self.config.rotated_fallback):
-                queue.append(("rotated", c.rotated))
+                queue.append(("rotated", c.rotated, None))
             queues.append(queue)
         best: list[MrzReading] = [MrzReading(failure=c.failure or "empty_mask") for c in candidates]
         flipped = [False] * len(images)
@@ -284,8 +296,8 @@ class MrzPipeline:
                     continue
                 previous = best[i].block
                 if queue:
-                    kind, block = queue.pop(0)
-                    jobs.append(_Job(i, kind, block))
+                    kind, block, n_lines = queue.pop(0)
+                    jobs.append(_Job(i, kind, block, n_lines))
                 elif (
                     self.config.try_rotate_180
                     and not flipped[i]
@@ -307,6 +319,17 @@ class MrzPipeline:
                 current = best[job.image]
                 if current.candidate is None or reading.score() > current.score():
                     best[job.image] = reading
+                n_split = len(job.line_quads)
+                if (
+                    self.config.line_count_retry
+                    and job.n_lines is None
+                    and job.failure is None
+                    and not reading.parsed
+                    and n_split in (2, 3)
+                ):
+                    # Same block, the other line count: TD1 (3) <-> TD2/TD3 (2).
+                    queues[job.image].insert(0, (job.candidate, job.block, 5 - n_split))
+                    times.line_retries += 1
             round_index += 1
         times.images += len(images)
         return best

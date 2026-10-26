@@ -1,7 +1,7 @@
 """End-to-end pipeline settings (``configs/pipeline/*.yaml``).
 
 Paper, Sec. II-D fixes the threshold (0.5), the aspect rule (7.5) and the candidate rule (quad
-first, rotated box if the check digits fail). Everything else is NOT IN PAPER (DEVIATIONS #24-28).
+first, rotated box if the check digits fail). Everything else is NOT IN PAPER (DEVIATIONS #24-29).
 """
 
 from mrz.geometry.block import DEFAULT_EPSILONS, DEFAULT_MAX_AREA_DEVIATION
@@ -46,4 +46,8 @@ class PipelineConfig(StrictModel):
     ocr_margin_y: float = 0.15
     rotated_fallback: bool = True  # paper: retry with the rotated box if checks fail
     try_rotate_180: bool = False  # NOT IN PAPER: last retry reading the block upside down
+    # NOT IN PAPER (DEVIATIONS #29): a reading that matches no ICAO layout is retried on the same
+    # block with the other line count (2 <-> 3). Notebook 06 showed the aspect rule splitting
+    # TD3 blocks into 3 lines under steep perspective: ~2% of MIDV-500 images read as garbage.
+    line_count_retry: bool = True
     workers: int = 2  # threads for image pre/post-processing (OpenCV releases the GIL)

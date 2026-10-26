@@ -127,6 +127,19 @@ def test_split_lines_falls_back_to_equidistant_bands_on_blank_blocks() -> None:
 def test_split_lines_rejects_degenerate_blocks() -> None:
     with pytest.raises(ValueError):
         split_lines(np.zeros((10, 10, 3), np.uint8), rect_to_quad(0, 0, 5, 0.5))
+    with pytest.raises(ValueError):
+        split_lines(np.zeros((10, 10, 3), np.uint8), rect_to_quad(0, 0, 8, 4), n_lines=0)
+
+
+def test_split_lines_forced_line_count_overrides_the_aspect_rule() -> None:
+    # A TD3 block seen under strong foreshortening: aspect below 7.5, so the paper's rule says 3.
+    image, block, centres = _render(TD3)
+    squeezed = cv2.resize(image, None, fx=0.55, fy=1.0, interpolation=cv2.INTER_AREA)
+    squeezed_block = block * np.array([0.55, 1.0])
+    assert split_lines(squeezed, squeezed_block).n_lines == 3
+    split = split_lines(squeezed, squeezed_block, n_lines=2)
+    assert split.n_lines == 2 and all(split.refined)
+    np.testing.assert_allclose([q.mean(axis=0)[1] for q in split.quads], centres, atol=3.0)
 
 
 def test_block_candidates_recovers_corners_of_a_rounded_mask() -> None:
