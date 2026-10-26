@@ -1,0 +1,89 @@
+# Testing and validation
+
+How the code is verified, what each check covers, and a dated log of every validation that is
+not a unit test (measurements on real data, performance investigations, Colab runs).
+
+## Quality gates
+
+Every pull request and every push to `main` runs CI (`.github/workflows/ci.yml`). A change is
+merged only when CI is green.
+
+| Gate | Command | Where |
+|---|---|---|
+| Pre-commit hooks: ruff check + format, nbstripout, YAML, whitespace, files ≤ 1 MB, nothing under `data/` or `runs/` | `pre-commit run --all-files` | CI `lint` job, and locally after `pre-commit install` |
+| Static types (`--strict` for `core`, `eval`, `geometry`) | `mypy` | CI `test` job, Python 3.10 and 3.13 |
+| Test suite (CPU, no datasets) | `pytest -ra` | CI `test` job, Python 3.10 and 3.13 |
+| Data validations (real datasets, marker `data`) | `MRZ_DATA_ROOT=<data> pytest -m data` | locally, where the datasets exist (skipped in CI) |
+
+Tool versions are pinned (`ruff==0.17.1`, `mypy==2.4.0` in `pyproject.toml`, the same ruff in
+`.pre-commit-config.yaml`), because formatting and type-check results depend on them. CI
+uploads its JUnit report and the exact `pip freeze` of each Python version as artefacts.
+
+Local commands (Git Bash, see CLAUDE.md):
+
+```bash
+pip install -e ".[dev,train,export]"
+pre-commit install          # once: hooks on every commit
+ruff format . && ruff check . && mypy && pytest -q
+pytest -m "not slow" -q     # quick loop (skips model forward/backward and export)
+```
+
+## Test suite
+
+252 tests (2026-10-26). Markers (`pyproject.toml`): `slow` (model forward/backward, ONNX
+export; 18 tests), `gpu` (needs CUDA; skipped in CI), `data` (needs downloaded datasets;
+skipped when absent).
+
+| Area | Tests | What is verified |
+|---|---|---|
+| `core` | 28 | ICAO 9303 alphabet, layouts, 7-3-1 check digits (ICAO specimens, mutation tests), lenient parsing |
+| `eval` | 24 | CER, PCR, line/full-MRZ accuracy, per-document means, mask IoU, oriented-box P/R/F1, Wilcoxon + BH, cluster bootstrap, paper reference tables: all against hand-computed values |
+| `geometry` | 30 | quad ordering (any order, tilted, upside down), block extraction incl. sub-pixel corners on rounded masks, line splitting (TD3 / TD1, rotated, blank fallback, forced line count), rectification |
+| `data` | 29 | dataset adapters on synthetic fixtures, manifests and splits (no leakage by document), EXIF-aware image sizes, reduced-scale JPEG decoding, FTP helpers |
+| `synth` | 13 | Syn-MRZ content validity and rendering (rendering tests skip without the OCR-B fonts) |
+| `ocr` | 24 | CTC codec, preprocessing, crop cache, datasets, model shapes, train/resume, evaluation protocol |
+| `detect` | 29 | letterbox geometry, augmentation keeps image and mask aligned, losses, cache build / `ensure_cache`, models, train/resume |
+| `pipeline` | 25 | candidate rule with scripted backends (fallback, line-count retry, 180° retry, batching, threading), E2E scoring (hand-computed), paired tests, benchmark helpers, QA rendering |
+| `export` | 7 | ONNX export of all three architectures with PyTorch parity, static/dynamic batch, INT8 round trip, CPU batch default, latency helpers |
+| `utils` | 20 | config loading, checkpoints, run directories and provenance (sessions, freeze, dirty patch, input history), git info from any working directory |
+| `test_notebooks.py` | 22 | every notebook: no committed outputs, bootstrap cell verbatim, code parses, no functions/classes defined in notebooks |
+| `validation` (`data`) | 1 | V6 below, on real MIDV-LAIT frames |
+
+## Validation log
+
+Checks done on real data or real hardware, outside the unit tests. Each entry: what was
+checked, how, the result, and whether it is repeatable from the repository. Ad-hoc scripts are
+described well enough to redo; anything that guards a claim in the docs is (or will become) a
+`data`-marked test.
+
+| # | Date | What | Method | Result | Repeatable |
+|---|---|---|---|---|---|
+| V1 | 2026-10-25 | MIDV-2020 photo annotations are in the EXIF-oriented frame | Streamed `photo/aze_passport/10.jpg` (stored 4032×2268, EXIF orientation 6) and its VIA annotation from the FTP; drew `doc_quad` on the raw and the oriented decode | Quad fits the passport only in the oriented frame → `image_size` must apply EXIF (fix `dad2f58`) | Unit tests for EXIF sizes and decoding; the overlay is a one-off |
+| V2 | 2026-10-25 | ONNX export of SVTRv2-T, MobileNetV3 U-Net, DINOv2-S | Exported random-init models with the TorchScript and the dynamo exporters; compared ONNX Runtime with PyTorch | Both work; max \|Δ\| ≤ 2.5e-6. TorchScript exporter chosen (no extra dependency) | `tests/export` (parity on all three) |
+| V3 | 2026-10-25 | Where SVTRv2-T spends its time | ONNX Runtime profiling, 1 thread, 48×1024 | MatMul 62%, Softmax 22%: global attention over 1,536 tokens in stage 2 | One-off |
+| V4 | 2026-10-25 | ONNX Runtime transformer fusion | `onnxruntime.transformers.optimizer` on SVTRv2-T and DINOv2-S | No attention pattern matched, no speed-up → not used | One-off |
+| V5 | 2026-10-25 | INT8 on desktop CPU (4 threads) | Dynamic (MatMul/Gemm) vs static QDQ quantization | Dynamic: OCR −10%, DINOv2 −25%, U-Net 0%; static QDQ slower on x86 → dynamic chosen (DEVIATIONS #28) | One-off; INT8 accuracy is measured by notebook 06 |
+| V6 | 2026-10-25 | Geometry stage on real frames (Phase 7 exit) | Oracle masks (GT block rasterised at mask resolution) → block → line split on all 657 e2e-usable MIDV-LAIT images | Line count 657/657 (quad path), 635/657 (rotated box). Ink-height / GT-height 0.865 → `height_scale` 1.15 → 0.986. Median centre offset −0.02 line heights after corner refinement | **Yes:** `tests/validation/test_oracle_geometry.py` (`-m data`, 16 s) |
+| V7 | 2026-10-25 | Pipeline crops vs ground-truth crops | Oracle-mask E2E on every 4th MIDV-LAIT image (165) with the zero-shot OpenOCR SVTRv2-T | Line accuracy 52.4% (same model on GT crops: 45.4%); rotated-box fallback +4.2 pt full MRZ | One-off (needs the OpenOCR weights) |
+| V8 | 2026-10-25 | PyTorch ↔ ONNX parity on real lines | 34 real MIDV-LAIT line crops, zero-shot SVTRv2-T | fp32 max \|Δp\| 5.7e-5, 100% identical decodes; dynamic INT8 85% | Repeated with trained models by notebook 06 section 5 |
+| V9 | 2026-10-25 | Letterbox cost on 8 MP frames | `INTER_AREA` vs two-step / `pyrDown` / linear, 1 thread | `INTER_AREA` 12.8 ms; a 63 ms reading was thread contention → no change | One-off |
+| V10 | 2026-10-25 | Notebook 06 end to end | All code cells executed locally on MIDV-LAIT subsets with stand-in models (random detectors, zero-shot OCR) | All cells ran; tables well-formed; fp32 parity exact | One-off; notebook hygiene is in `tests/test_notebooks.py` |
+| V11 | 2026-10-26 | Notebook 06 kernel crash | Peak RSS of ONNX Runtime CPU inference vs batch size | OCR batch 40: +13.7 GB (VM has 12.7 GB). Batch 1: +0.9 GB and faster (323 vs 533 ms/line) → CPU default batch 1 | `tests/export` (CPU default); measurement one-off |
+| V12 | 2026-10-26 | Reduced-scale JPEG decoding for the detector cache | 60 MIDV-LAIT frames, full decode + resize vs `IMREAD_REDUCED_*` | 7.6 vs 29.5 ms/image, mean difference 0.4 grey levels, EXIF kept | Unit tests (`read_bgr_reduced`) |
+| V13 | 2026-10-26 | `ensure_cache` on real 4K frames | Built a MIDV-LAIT cache slice (every 5th record) | 136/136 usable frames cached, size check passed | Unit test (`ensure_cache` round trip); real-data check one-off |
+| V14 | 2026-10-26 | Notebook 06 results are internally consistent | Cross-checked against notebooks 03/05 outputs: test-set sizes, checkpoints, detector metrics, worst-case panels | Legit; found the TD3 → 3-line split failure (→ DEVIATIONS #29) and the `_nogit` run names | Results in `docs/RESULTS.md` |
+
+### Pending
+
+- Measure the line-count retry (DEVIATIONS #29): notebook 06 sections 1 and 3.
+- Notebook 03's crop-level test with the corrected protocol (DEVIATIONS #23) has never run.
+- INT8 OCR on the full test sets (the 449-image subset cannot resolve 1–2 point differences).
+- On-device latency and memory (Phase 9).
+
+## Adding to this document
+
+- New behaviour comes with unit tests in the mirrored `tests/` folder (CLAUDE.md, coding
+  standards). Update the table above when an area changes substantially.
+- A measurement or check that supports a claim in `docs/` gets a row in the validation log
+  (next number, date, method, result). If it guards a number that could regress, make it a
+  `data`-marked test under `tests/validation/`.

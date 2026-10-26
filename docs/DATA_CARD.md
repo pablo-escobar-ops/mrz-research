@@ -67,7 +67,9 @@ Raw archives are too big for Drive (MIDV-2020 is 123 GB in total, MIDV-500 33 GB
    re-encoded to JPEG q95, and the zip is then deleted.
 2. pack each prepared dataset into one tar on Drive (`MyDrive/mrz/data/raw_archives/`).
    Later sessions restore from it instead of hitting the FTP server.
-3. write manifests to `MyDrive/mrz/data/manifests/<dataset>.jsonl` (+ `.summary.json`).
+3. write manifests to `MyDrive/mrz/data/manifests/<dataset>.jsonl` (+ `.summary.json`, and
+   `.jsonl.provenance.json`: file sha256, building commit and settings). Cache indexes carry the
+   same kind of sidecar, and every run records the hashes it consumed (docs/REPRODUCIBILITY.md).
 4. derived training caches, rebuilt deterministically from the raw archives: OCR line crops
    (`MyDrive/mrz/data/crops/<dataset>.tar`, notebook 02) and detector images downscaled to a
    640 px longer side with their MRZ quads. The detector cache is **not stored on Drive** (it

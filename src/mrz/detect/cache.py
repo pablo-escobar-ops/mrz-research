@@ -34,6 +34,7 @@ from mrz.data.schema import Capture, Dataset, ManifestRecord, QuadT, Sensitivity
 from mrz.utils.config import StrictModel
 from mrz.utils.logging import get_logger
 from mrz.utils.progress import track
+from mrz.utils.provenance import fingerprint, write_sidecar
 
 logger = get_logger(__name__)
 
@@ -215,5 +216,12 @@ def ensure_cache(
         logger.info("detector cache %s already present", cache_dir)
         return cache_dir
     restore_raw(name, raw_root, raw_archives)
-    build_det_cache(read_manifest(manifests_dir / f"{name}.jsonl"), raw_root, cache_dir, config)
+    manifest = manifests_dir / f"{name}.jsonl"
+    config = config or DetCacheConfig()
+    build_det_cache(read_manifest(manifest), raw_root, cache_dir, config)
+    # The cache is rebuilt every session: pin the manifest and code it was built from.
+    write_sidecar(
+        cache_dir / "index.jsonl",
+        {"manifest": fingerprint(manifest), "config": config.model_dump(mode="json")},
+    )
     return cache_dir

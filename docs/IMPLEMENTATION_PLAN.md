@@ -208,8 +208,12 @@ U-Net 69.5 / 81.3 full-MRZ (per-image means).
 ## Cross-cutting: information handling
 
 - **Run dir** (`runs/<date>_<name>_<sha>/`): `config.resolved.yaml`, `env.json`, `git.json`,
-  `train.log`, `tb/`, `checkpoints/{last,best}.pt`, `metrics.json`, `per_sample.parquet` (public
-  data only).
+  `sessions.jsonl` (commit + all packages per start/resume), `requirements.freeze.txt`,
+  `diffs/` (if dirty), `inputs.json` (sha256 of every input file), `train.log`, `tb/`,
+  `checkpoints/{last,best}.pt`, `metrics.json`, per-sample predictions (public data only).
+  Details: `docs/REPRODUCIBILITY.md`; registry of all runs: `docs/RESULTS.md`.
+- **Quality gates:** CI (pre-commit, mypy, pytest on 3.10 and 3.13) on every PR and push to
+  `main`; validations outside the unit tests are logged in `docs/TESTING.md`.
 - **Checkpoint:** model, optimizer, scheduler, scaler, epoch, step, best metric, RNG states and
   config. Written via temp file + rename (atomic), so a disconnect never corrupts it.
 - **Persistence:** run dirs and processed data live on Drive. Data is copied to `/content/data`

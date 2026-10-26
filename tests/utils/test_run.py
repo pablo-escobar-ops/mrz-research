@@ -44,3 +44,45 @@ def test_resume_picks_latest_run_with_checkpoint(tmp_path: Path) -> None:
     run, resumed = start_run(tmp_path, "det", Cfg())
     assert resumed
     assert run.root == new
+
+
+def test_sessions_and_freeze_are_recorded_per_start_and_resume(tmp_path: Path) -> None:
+    run, _ = start_run(tmp_path, "det", Cfg())
+    run.last_checkpoint.write_bytes(b"x")  # make it resumable
+    again, resumed = start_run(tmp_path, "det", Cfg())
+    assert resumed and again.root == run.root
+    sessions = run.sessions()
+    assert [s["session"] for s in sessions] == [0, 1]
+    assert [s["resumed"] for s in sessions] == [False, True]
+    assert all({"sha", "dirty"} <= set(s["git"]) for s in sessions)
+    assert "pydantic" in {name.lower() for name in sessions[0]["packages"]}
+    pins = (run.root / "requirements.freeze.txt").read_text().splitlines()
+    assert pins and all("==" in line for line in pins)
+
+
+def test_dirty_code_saves_a_patch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import mrz.utils.run as run_module
+
+    monkeypatch.setattr(run_module, "git_info", lambda: {"sha": "a" * 40, "dirty": True})
+    monkeypatch.setattr(run_module, "git_diff", lambda: "diff --git a/x b/x\n+change\n")
+    run, _ = start_run(tmp_path, "dirty", Cfg())
+    session = run.sessions()[0]
+    assert session["patch"] == "diffs/session-0.patch"
+    assert "+change" in (run.root / session["patch"]).read_text()
+    assert run.run_id.endswith("_aaaaaaa")
+
+
+def test_record_inputs_keeps_history_and_warns_on_change(tmp_path: Path) -> None:
+    run, _ = start_run(tmp_path / "runs", "x", Cfg())
+    data = tmp_path / "index.jsonl"
+    data.write_text("a\n")
+    first = run.record_inputs({"index": data, "absent": tmp_path / "missing"})
+    assert first["absent"]["missing"] is True and "sha256" in first["index"]
+    data.write_text("b\n")
+    run.record_inputs({"index": data})
+    # The warning lands in the run's own log, where an audit of the run would look.
+    log = (run.root / "train.log").read_text(encoding="utf-8")
+    assert "inputs changed since this run started: ['index']" in log
+    history = json.loads((run.root / "inputs.json").read_text())["sessions"]
+    assert len(history) == 2
+    assert history[0]["inputs"]["index"]["sha256"] != history[1]["inputs"]["index"]["sha256"]

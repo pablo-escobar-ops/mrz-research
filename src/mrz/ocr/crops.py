@@ -33,6 +33,7 @@ from mrz.utils.archive import pack_directory, unpack
 from mrz.utils.config import StrictModel
 from mrz.utils.logging import get_logger
 from mrz.utils.progress import track
+from mrz.utils.provenance import write_sidecar
 
 logger = get_logger(__name__)
 
@@ -157,6 +158,11 @@ def build_crop_cache(
         results = pool.map(lambda r: _crop_record(r, raw_root, out_dir, config), usable)
         crops = [c for batch in track(results, out_dir.name, len(usable), "img") for c in batch]
     write_index(crops, out_dir / "index.jsonl")
+    # Packed into the cache archive: which code and settings produced these crops.
+    write_sidecar(
+        out_dir / "index.jsonl",
+        {"records": len(records), "config": config.model_dump(mode="json")},
+    )
     logger.info(
         "%s: %d line crops from %d of %d records", out_dir, len(crops), len(usable), len(records)
     )
