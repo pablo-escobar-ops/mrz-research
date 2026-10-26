@@ -38,6 +38,7 @@ from mrz.geometry.quads import Quad
 from mrz.geometry.rectify import rectify
 from mrz.ocr.codec import CtcCodec, Decoded
 from mrz.ocr.preprocess import to_input
+from mrz.ocr.wfst_decoder import RegexBiasedDecoder
 from mrz.pipeline.backends import Detector, Recognizer
 from mrz.pipeline.config import PipelineConfig
 
@@ -144,12 +145,18 @@ class MrzPipeline:
     """
 
     def __init__(
-        self, detector: Detector, recognizer: Recognizer, config: PipelineConfig | None = None
+        self,
+        detector: Detector,
+        recognizer: Recognizer,
+        config: PipelineConfig | None = None,
+        line_decoder: RegexBiasedDecoder | None = None,
     ) -> None:
         self.detector = detector
         self.recognizer = recognizer
         self.config = config or PipelineConfig()
         self.codec = CtcCodec()
+        # Regex-biased decoding (notebook 07, DEVIATIONS #30); None: greedy CTC (the default).
+        self.line_decoder = line_decoder
         self._split = self.config.split.params()
         spec = recognizer.spec
         # Crop line height so the padded crop is exactly the OCR input height: one resampling.
@@ -233,7 +240,14 @@ class MrzPipeline:
             with times.stage("ocr"):
                 probs = self.recognizer(np.stack(inputs))
             with times.stage("decode"):
-                decoded = self.codec.decode(probs)
+                if self.line_decoder is None:
+                    decoded = self.codec.decode(probs)
+                else:
+                    # Each line's grammar comes from its position in the block (geometry only).
+                    positions: list[tuple[int, int] | None] = [
+                        (i, len(job.inputs)) for job in jobs for i in range(len(job.inputs))
+                    ]
+                    decoded = self.line_decoder.decode(probs, positions)
             times.ocr_lines += len(inputs)
         readings, start = [], 0
         with times.stage("decode"):
@@ -324,7 +338,9 @@ class MrzPipeline:
                     self.config.line_count_retry
                     and job.n_lines is None
                     and job.failure is None
-                    and not reading.parsed
+                    # A regex-biased decoder makes any split parse (3 lines are forced into TD1
+                    # shape), so it needs the stronger signal: valid check digits.
+                    and not (reading.valid if self.line_decoder is not None else reading.parsed)
                     and n_split in (2, 3)
                 ):
                     # Same block, the other line count: TD1 (3) <-> TD2/TD3 (2).

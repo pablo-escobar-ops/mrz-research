@@ -27,6 +27,12 @@ stage 1's `best.pt` *at that moment* (`init.checkpoint` resolves the latest run'
 stage 1 had already reached its final best then is not recorded; future runs record the exact
 init checkpoint hash in `inputs.json`.
 
+## Experiments
+
+| Experiment | Notebook / config | Status | Results |
+|---|---|---|---|
+| Regex biasing of the OCR (Shi et al., Microsoft; DEVIATIONS #30) | 07 / `configs/ocr/regex_bias.yaml` | **pending** Colab run with the deployed recognizer | Local indication only (zero-shot recognizer, 658 MIDV-LAIT lines, TESTING V15): greedy 47.26% line accuracy / 6.59% CER → biased 58.05% / 5.85%. Paper (passport MRZ, its own recognizer): CER 8.5% → 5.4% |
+
 ## Data artefacts
 
 | Artefact | Built by | Commit | Contents |

@@ -1,0 +1,24 @@
+# Regex-biasing experiment (notebook 07): mrz.ocr.bias_eval.BiasExperimentConfig.
+# Method: Shi et al., "Improving Structured Text Recognition with Regular Expression Biasing"
+# (Microsoft, arXiv:2111.06738). Adaptation to whole MRZ lines: DEVIATIONS #30.
+name: ocr_regex_bias
+seed: 0
+ocr_run: ocr_svtrv2_t_stage2_midv2020   # the deployed recognizer (docs/RESULTS.md)
+detector_run: det_mnv3_unet             # the chosen detector, for the end-to-end comparison
+val_dataset: midv2020                   # alpha is tuned here, never on the test sets
+val_max_samples: 3000
+test_datasets: [midv500, midvlait]
+decoder:
+  alpha: -2.0                # overwritten per variant
+  acoustic_weight: 1.0       # lambda; with no other LM weights only alpha/lambda matters
+  background_weight: 0.0     # unbiased branch = best-path CTC (ln 37 caused deletions, V15)
+  background: true
+  beam: 10.0                 # measured: 5x faster than 15/128 for -0.3 pt line acc (V15)
+  max_active: 32
+  label_beam: 8.0
+# Paper's MRZ sweep: 0, -1, -2, -3, -5. Whole-line bias = -alpha x 44 characters, so the
+# soft regime is close to 0; the gain saturated from -0.25 locally (V15).
+alphas: [-0.05, -0.1, -0.25, -0.5, -1.0, -2.0, -3.0]
+include_hard: true
+batch_size: 128
+workers: 2                   # decoding processes (Colab: 2 vCPUs)
