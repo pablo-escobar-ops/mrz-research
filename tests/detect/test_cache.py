@@ -1,11 +1,16 @@
+import shutil
+
 import cv2
 import numpy as np
 import pytest
 
+from mrz.data.manifest import write_manifest
+from mrz.data.prepare import archive_raw
 from mrz.detect.cache import (
     DetCacheConfig,
     build_det_cache,
     cache_size,
+    ensure_cache,
     read_index,
     select_samples,
 )
@@ -45,6 +50,34 @@ def test_build_select_and_rebuild(tmp_path, write_record) -> None:  # type: igno
     assert build_det_cache(records, tmp_path / "raw", tmp_path / "cache", config) == samples
     with pytest.raises(ValueError, match="delete it"):
         build_det_cache(records, tmp_path / "raw", tmp_path / "cache", DetCacheConfig(max_side=512))
+
+
+def test_ensure_cache_builds_from_the_raw_archive(tmp_path, write_record) -> None:  # type: ignore[no-untyped-def]
+    records = [write_record(tmp_path, f"f{i}", i) for i in range(3)]
+    write_manifest(records, tmp_path / "manifests" / "midv2020.jsonl")
+    archive_raw("midv2020", tmp_path / "raw", tmp_path / "archives")
+    shutil.rmtree(tmp_path / "raw")  # a fresh VM: only Drive's raw archive and manifest exist
+
+    cache_dir = ensure_cache(
+        "midv2020",
+        tmp_path / "cache",
+        tmp_path / "raw",
+        tmp_path / "archives",
+        tmp_path / "manifests",
+        DetCacheConfig(workers=2),
+    )
+    assert cache_dir == tmp_path / "cache" / "midv2020"
+    samples = read_index(cache_dir)
+    assert [s.image_id for s in samples] == ["f0", "f1", "f2"]
+    assert all((cache_dir / s.path).is_file() for s in samples)
+    # A second call finds the cache and does not touch the raw data again.
+    shutil.rmtree(tmp_path / "raw")
+    assert (
+        ensure_cache(
+            "midv2020", tmp_path / "cache", tmp_path / "raw", tmp_path / "x", tmp_path / "y"
+        )
+        == cache_dir
+    )
 
 
 def test_malformed_records_are_skipped(tmp_path, write_record) -> None:  # type: ignore[no-untyped-def]
