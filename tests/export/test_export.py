@@ -61,6 +61,10 @@ def test_recognizer_export_parity_and_int8(tmp_path: Path) -> None:
     path = export_recognizer(reference, tmp_path / "ocr.onnx")
     exported = OrtRecognizer(path, threads=2, providers=["CPUExecutionProvider"])
     assert exported.spec == DEFAULT_SPEC
+    # One line per run on the CPU: batching only multiplies peak memory there.
+    assert exported.batch_size == 1
+    explicit = OrtRecognizer(path, threads=2, providers=["CPUExecutionProvider"], batch_size=3)
+    assert explicit.batch_size == 3
     lines = np.random.default_rng(0).uniform(-1, 1, (3, 3, 48, 1024)).astype(np.float32)
     report = recognizer_parity(reference, exported, lines)
     assert report.max_abs_diff < 1e-4

@@ -73,17 +73,41 @@ def _batches(n: int, size: int) -> list[slice]:
     return [slice(i, min(n, i + size)) for i in range(0, n, size)]
 
 
+def _batch_size(session: Any, requested: int | None, gpu_default: int) -> int:
+    """Items per ``session.run``: 1 for static-batch graphs and, by default, on the CPU.
+
+    On the CPU provider a batch does not raise throughput (the attention layers are memory
+    bound: SVTRv2-T takes 323 ms/line at batch 1 and 533 ms/line at batch 8) but multiplies the
+    peak memory: 40 OCR lines in one call need ~13.7 GB, more than a Colab VM has.
+    """
+    if isinstance(session.get_inputs()[0].shape[0], int):
+        return 1
+    if requested is not None:
+        return requested
+    return gpu_default if session.get_providers()[0] != "CPUExecutionProvider" else 1
+
+
 class OrtDetector:
-    """Detector running an exported ``.onnx`` model."""
+    """Detector running an exported ``.onnx`` model.
+
+    Args:
+        path: ``.onnx`` file.
+        threads: Intra-op threads (0: ONNX Runtime's default).
+        providers: Execution providers (default: CUDA if available, then CPU).
+        batch_size: Images per run (default: 1 on the CPU, 8 on a GPU).
+    """
 
     def __init__(
-        self, path: Path, threads: int = 0, providers: list[str] | None = None, batch_size: int = 8
+        self,
+        path: Path,
+        threads: int = 0,
+        providers: list[str] | None = None,
+        batch_size: int | None = None,
     ) -> None:
         self.session = ort_session(path, threads, providers)
         self._input = self.session.get_inputs()[0]
         self._size = int(self._input.shape[1])
-        self._static_batch = isinstance(self._input.shape[0], int)
-        self.batch_size = 1 if self._static_batch else batch_size
+        self.batch_size = _batch_size(self.session, batch_size, gpu_default=8)
 
     @property
     def input_size(self) -> int:
@@ -100,16 +124,27 @@ class OrtDetector:
 
 
 class OrtRecognizer:
-    """Recognizer running an exported ``.onnx`` model."""
+    """Recognizer running an exported ``.onnx`` model.
+
+    Args:
+        path: ``.onnx`` file.
+        threads: Intra-op threads (0: ONNX Runtime's default).
+        providers: Execution providers (default: CUDA if available, then CPU).
+        batch_size: Lines per run (default: 1 on the CPU, 64 on a GPU).
+    """
 
     def __init__(
-        self, path: Path, threads: int = 0, providers: list[str] | None = None, batch_size: int = 64
+        self,
+        path: Path,
+        threads: int = 0,
+        providers: list[str] | None = None,
+        batch_size: int | None = None,
     ) -> None:
         self.session = ort_session(path, threads, providers)
         self._input = self.session.get_inputs()[0]
         _, _, height, width = self._input.shape
         self._spec = OcrInputSpec(int(height), int(width))
-        self.batch_size = 1 if isinstance(self._input.shape[0], int) else batch_size
+        self.batch_size = _batch_size(self.session, batch_size, gpu_default=64)
 
     @property
     def spec(self) -> OcrInputSpec:
