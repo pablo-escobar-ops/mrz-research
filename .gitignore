@@ -23,6 +23,10 @@ htmlcov/
 # Notebooks
 .ipynb_checkpoints/
 
+# Claude Code: per-session git worktrees and local settings (never part of the project)
+/.claude/worktrees/
+/.claude/settings.local.json
+
 # Editors / OS
 .vscode/
 .idea/
