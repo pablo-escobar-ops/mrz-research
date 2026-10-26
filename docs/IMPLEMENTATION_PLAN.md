@@ -139,13 +139,15 @@ pre-render a shard cache on a CPU-only runtime (Phase 5).
 - [x] Evaluation code: mIoU and object F1 at cache resolution, per-image IoUs saved for the
       paired test (`mrz.detect.evaluate`), gap table vs. the paper (`mrz.eval.reference`),
       worst-case overlays (`mrz.detect.qa`). Notebooks 04 (cache, CPU) and 05 (training, T4).
-- [ ] Run notebook 04 (CPU), then 05 (T4): train both candidates. Estimated ~1.5–2.5 h per
-      candidate (CPU augmentation measured at ~8 ms/sample/core; the data loader is the likely
-      bottleneck on 2 vCPUs — watch `perf/data_wait_fraction`).
-- [ ] Evaluate mIoU and object F1 on MIDV-500 / MIDV-LAIT and report the gap to the paper.
+- [x] Run notebook 04 (CPU), then 05 (T4): both candidates trained 2026-10-25 (30 epochs each,
+      ~3.3 h DINOv2-S / ~2.4 h U-Net). Best MIDV-2020-val mIoU 93.86 / 94.14. The detector cache
+      is now built on the VM per session instead of being stored on Drive.
+- [x] Evaluate mIoU and object F1 on MIDV-500 / MIDV-LAIT: DINOv2-S 85.31 / 97.27 and
+      84.84 / 96.24 (paper 86.94 / 97.90, 83.26 / 95.01); U-Net 86.44 / 96.86 and 85.93 / 97.31
+      (paper U-Net-R50 87.08 / 98.23, 83.07 / 93.66). All within ~±3 points.
 
 **Exit:** both candidates trained. DINOv2-S is near the paper's Exp-2 reference (mIoU ≈ 86.9 on
-MIDV-500, ≈ 83.3 on MIDV-LAIT).
+MIDV-500, ≈ 83.3 on MIDV-LAIT). **Met.**
 
 ## Phase 7: Geometry and line splitting (`mrz.geometry`, no torch)
 
@@ -169,12 +171,21 @@ is not available locally; notebook 06 covers it with the real detectors.
 - [x] E2E evaluation (`mrz.pipeline.evaluate`): Table IV per-document means, corpus metrics,
       detection quality, document bootstrap, paired Wilcoxon + BH. Notebook
       `06_benchmark_pipeline.ipynb` (verified end to end locally on MIDV-LAIT with stand-in models).
-- [ ] Run notebook 06 on Colab (T4).
-- [ ] **Selection report** (`docs/DETECTOR_SELECTION.md`): accuracy vs. ONNX size vs. CPU latency,
-      from `<run>/selection.json`. Pick one.
+- [x] Run notebook 06 on Colab (T4), 2026-10-26 (run `20261026-083838_bench_pipeline`).
+- [x] **Selection report** (`docs/DETECTOR_SELECTION.md`): **MobileNetV3-Large U-Net** chosen.
+      Accuracy statistically tied (all BH-adjusted p ≥ 0.18), 18 vs 94 MB, 79 vs 1,187 ms per
+      detector call on one CPU core.
+- [x] Line-count retry (DEVIATIONS #29): the benchmark's worst readings were TD3 blocks split
+      into 3 lines by the aspect rule; unparseable readings are now retried with 2 <-> 3 lines.
+- [ ] Re-run notebook 06 sections 1 and 3 to measure the line-count retry (expected: most of the
+      ~2% garbage readings recovered, mean CER towards the paper's).
+- [ ] Check why the quad path is weak with real masks: quad-only loses ~10 points full-MRZ on
+      MIDV-500 (vs ~4 with oracle masks). Add a rotated-box-only ablation; if it matches the
+      paper rule, make it the first candidate (fewer OCR lines per image).
 
 **Exit:** a detector is chosen with evidence. The E2E numbers are in the range of the paper's
-Exp-2 DINOv2-S row (MIDV-500 ≈ 67.6% full-MRZ, MIDV-LAIT ≈ 82.6%).
+Exp-2 DINOv2-S row (MIDV-500 ≈ 67.6% full-MRZ, MIDV-LAIT ≈ 82.6%). **Met:** DINOv2-S 71.3 / 81.0,
+U-Net 69.5 / 81.3 full-MRZ (per-image means).
 
 ## Phase 9: Mobile export
 

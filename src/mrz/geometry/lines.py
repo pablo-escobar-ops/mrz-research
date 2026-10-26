@@ -125,7 +125,10 @@ def _refine(
 
 
 def split_lines(
-    image: npt.NDArray[np.uint8], block: Quad, params: SplitParams = DEFAULT_SPLIT
+    image: npt.NDArray[np.uint8],
+    block: Quad,
+    params: SplitParams = DEFAULT_SPLIT,
+    n_lines: int | None = None,
 ) -> LineSplit:
     """Split an MRZ block into line quads in source-image coordinates.
 
@@ -133,16 +136,19 @@ def split_lines(
         image: Source image, ``(H, W, 3)`` RGB or ``(H, W)`` gray uint8.
         block: Block quad (TL, TR, BR, BL) in source pixels.
         params: Splitting parameters.
+        n_lines: Number of lines to split into; ``None`` applies the aspect rule (paper).
 
     Raises:
-        ValueError: for a degenerate block quad.
+        ValueError: for a degenerate block quad or a non-positive ``n_lines``.
     """
     q = as_quad(block)
     width, height = quad_size(q)
     if width < 1.0 or height < 1.0:
         raise ValueError(f"degenerate block of size {width:.1f} x {height:.1f}")
+    if n_lines is not None and n_lines < 1:
+        raise ValueError(f"n_lines must be positive, got {n_lines}")
     aspect = width / height
-    n = lines_for_aspect(aspect, params.aspect_threshold)
+    n = n_lines if n_lines is not None else lines_for_aspect(aspect, params.aspect_threshold)
     pitch = float(params.analysis_line_height)
     block_height = round(n * pitch)
     analysis = rectify(image, q, block_height, pad_y=params.search_pad * pitch / block_height)

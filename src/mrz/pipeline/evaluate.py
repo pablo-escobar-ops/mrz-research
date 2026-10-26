@@ -57,6 +57,7 @@ class E2EPrediction:
     cer: float
     line_accuracy: float
     exact: bool
+    line_count_retry: bool = False  # the kept reading came from the line-count retry
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +137,7 @@ def _prediction(record: ManifestRecord, reading: MrzReading) -> E2EPrediction:
         cer=counts.cer,
         line_accuracy=counts.line_accuracy,
         exact=is_exact_document(pred, gt),
+        line_count_retry=reading.line_count_retry,
     )
 
 
@@ -173,6 +175,7 @@ def score(
     n = len(preds)
     outcomes: dict[str, float] = {
         "valid_rate": sum(p.valid for p in preds) / n,
+        "used_line_count_retry": sum(p.line_count_retry for p in preds) / n,
         "no_reading_rate": sum(not p.pred for p in preds) / n,
     }
     for candidate in ("quad", "rotated", "quad_180", "rotated_180"):
@@ -183,6 +186,7 @@ def score(
     if times is not None and times.images:
         timing = times.per_image_ms()
         outcomes["fallback_rate"] = times.fallbacks / times.images
+        outcomes["line_retry_rate"] = times.line_retries / times.images
         outcomes["ocr_lines_per_image"] = times.ocr_lines / times.images
         if wall_seconds > 0:
             timing["wall"] = 1000 * wall_seconds / times.images

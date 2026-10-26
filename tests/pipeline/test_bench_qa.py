@@ -24,10 +24,13 @@ def test_benchmark_yaml_validates() -> None:
 
 
 def test_ablation_configs() -> None:
-    variants = ablation_configs(PipelineConfig())
+    base = PipelineConfig()
+    variants = ablation_configs(base)
     assert not variants["quad_only"].rotated_fallback
-    assert variants["paper"].rotated_fallback and not variants["paper"].try_rotate_180
-    assert variants["paper_rotate_180"].try_rotate_180
+    paper = variants["paper"]
+    assert paper.rotated_fallback and not paper.try_rotate_180 and not paper.line_count_retry
+    assert variants["default"] == base and base.line_count_retry
+    assert variants["default_rotate_180"].try_rotate_180
 
 
 def test_test_records_filters_and_strides(
