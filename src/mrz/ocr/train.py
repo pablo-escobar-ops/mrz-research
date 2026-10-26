@@ -242,6 +242,30 @@ def _initialise(model: MrzRecognizer, cfg: OcrTrainConfig, paths: TrainPaths) ->
         logger.info("initialised from %s", source)
 
 
+def training_inputs(cfg: OcrTrainConfig, paths: TrainPaths) -> dict[str, Path]:
+    """Files a training session consumes, for ``RunContext.record_inputs``.
+
+    Crop-cache indexes (with their build provenance and config), the initial weights and, when
+    Syn-MRZ batches are drawn, the OCR-B fonts.
+    """
+    inputs: dict[str, Path] = {}
+    for source in (*cfg.data.train, *cfg.data.val):
+        cache_dir = paths.crops_root / source.dataset
+        inputs[f"crops/{source.dataset}/index.jsonl"] = cache_dir / "index.jsonl"
+        inputs[f"crops/{source.dataset}/index.jsonl.provenance.json"] = (
+            cache_dir / "index.jsonl.provenance.json"
+        )
+        inputs[f"crops/{source.dataset}/cache.json"] = cache_dir / "cache.json"
+    if cfg.init.openocr:
+        inputs["init/openocr"] = paths.weights_dir / f"svtrv2_{cfg.model.variant}" / "best.pth"
+    elif cfg.init.checkpoint is not None:
+        inputs["init/checkpoint"] = resolve_checkpoint(cfg.init.checkpoint, paths.runs_root)
+    if cfg.data.synth_fraction > 0:
+        for font in ensure_ocrb(paths.fonts_dir):
+            inputs[f"fonts/{font.name}"] = font
+    return inputs
+
+
 def initial_model(cfg: OcrTrainConfig, paths: TrainPaths) -> MrzRecognizer:
     """The model a stage starts from (its step 0), e.g. for a zero-shot test evaluation."""
     model = build_model(cfg.model, CtcCodec())
@@ -286,6 +310,7 @@ def train(cfg: OcrTrainConfig, paths: TrainPaths, resume: bool = True) -> RunCon
         logger.info("resumed at step %d (best line accuracy %.4f)", step, best)
     else:
         _initialise(model, cfg, paths)
+    run.record_inputs(training_inputs(cfg, paths))
 
     val_sets = [
         _crop_dataset((source,), paths, spec, cfg.seed, None, cfg.data.eval_window)

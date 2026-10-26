@@ -31,6 +31,7 @@ from mrz.ocr.data import Collate, CropDataset, worker_init
 from mrz.ocr.preprocess import OcrInputSpec
 from mrz.utils.logging import get_logger
 from mrz.utils.progress import track
+from mrz.utils.provenance import fingerprint, git_info
 
 logger = get_logger(__name__)
 
@@ -264,9 +265,12 @@ def full_page_images(manifest: Path) -> set[str]:
     return {r.image_id for r in read_manifest(manifest) if r.flags.doc_fully_visible}
 
 
-def _write_result(result: EvalResult, key: str, out_dir: Path, source: str) -> None:
+def _write_result(
+    result: EvalResult, key: str, out_dir: Path, source: str, inputs: dict[str, Any]
+) -> None:
     payload = {
         "source": source,
+        "inputs": inputs,  # fingerprints of the test data and code (docs/REPRODUCIBILITY.md)
         **asdict(result.metrics),
         "intervals": result.intervals,
         "per_document": [asdict(d) for d in result.per_document],
@@ -319,15 +323,20 @@ def evaluate_model(
         )
         write_predictions(preds, out_dir / f"test_{name}_predictions.jsonl")
         results[name] = score_predictions(preds)
-        _write_result(results[name], name, out_dir, source)
         manifest = manifests_dir / f"{name}.jsonl" if manifests_dir else None
+        inputs = {
+            "crop_index": fingerprint(cache_dir / "index.jsonl"),
+            "manifest": None if manifest is None else fingerprint(manifest),
+            "git": git_info(),
+        }
+        _write_result(results[name], name, out_dir, source, inputs)
         if manifest is not None and manifest.is_file():
             keep = full_page_images(manifest)
             subset = [p for p in preds if p.image_id in keep]
             if subset:
                 key = f"{name}_full_page"
                 results[key] = score_predictions(subset)
-                _write_result(results[key], key, out_dir, source)
+                _write_result(results[key], key, out_dir, source, inputs)
     return results
 
 

@@ -31,6 +31,7 @@ from mrz.eval.seg_metrics import (
 )
 from mrz.utils.logging import get_logger
 from mrz.utils.progress import track
+from mrz.utils.provenance import fingerprint, git_info
 from mrz.utils.training import worker_init
 
 logger = get_logger(__name__)
@@ -183,9 +184,14 @@ def evaluate_checkpoint(
             desc=f"test {name}",
         )
         out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / f"test_{name}.json").write_text(
-            json.dumps({"checkpoint": str(checkpoint), **asdict(metrics)}, indent=2), "utf-8"
-        )
+        inputs = {
+            "checkpoint": fingerprint(checkpoint),
+            "cache_index": fingerprint(cache_dir / "index.jsonl"),
+            "cache_provenance": fingerprint(cache_dir / "index.jsonl.provenance.json"),
+            "git": git_info(),
+        }
+        payload = {"checkpoint": str(checkpoint), "inputs": inputs, **asdict(metrics)}
+        (out_dir / f"test_{name}.json").write_text(json.dumps(payload, indent=2), "utf-8")
         write_predictions(preds, out_dir / f"test_{name}_predictions.jsonl")
         logger.info(
             "%s: mIoU %.4f (std %.4f), object F1 %.4f (P %.4f, R %.4f) on %d images",

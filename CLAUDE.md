@@ -138,8 +138,10 @@ git -c credential.helper= -c "credential.helper=!gh auth git-credential" push
 
 1. `data/raw/` is immutable and written only by download code. Derived data goes to
    `interim/`/`processed/` and must be reproducible.
-2. Everything is manifest-driven (one row per image: path, sha256, dataset, doc_id, format,
-   MRZ quad, line texts/quads, flags, split). Code never trusts directory listings.
+2. Everything is manifest-driven (one row per image: path, size, dataset, doc_id, format,
+   MRZ quad, line texts/quads, flags, split). Code never trusts directory listings. Each
+   manifest file has a `.provenance.json` sidecar (file sha256, building commit, settings);
+   per-image hashes are not stored (raw archives are MD5-verified at download).
 3. Splits are made **by document identity**, never by frame. A leakage test enforces this.
 4. Nothing under `data/` or `runs/` is committed. Public-data checkpoints are shared via Drive.
 5. Record each dataset's source URL, licence and checksum in `docs/DATA_CARD.md`.
@@ -154,6 +156,22 @@ Colab free gives a T4 16 GB with sessions of ≤ ~12 h and random disconnects. S
 - Build preprocessed shards once and copy them from Drive to the local VM disk at session start.
   Don't train directly off Drive I/O.
 - Don't reinstall torch on Colab. Use the preinstalled build.
+
+## Reproducibility and documentation (required)
+
+- **CI must be green** before merging (`.github/workflows/ci.yml`: pre-commit hooks, mypy and
+  pytest on Python 3.10 and 3.13). Run `pre-commit install` once per clone.
+- **Every run** goes through `mrz.utils.run.start_run` and fingerprints its input files with
+  `RunContext.record_inputs` (manifests, cache indexes, init checkpoints). Data artefacts made
+  outside runs get a `<file>.provenance.json` sidecar (`mrz.utils.provenance.write_sidecar`).
+- **Every reported number** has a row in `docs/RESULTS.md` (run id, commit, config, status),
+  including failed or superseded runs. No number in `docs/` without a source there.
+- **Every validation** outside the unit tests (real-data checks, measurements, performance
+  investigations) gets a dated row in `docs/TESTING.md`. If it guards a claim that could
+  regress, make it a `data`-marked test under `tests/validation/`.
+- Update `docs/MODEL_CARD.md` when a deployed model, its numbers or its known limitations change.
+- Lint/type tools are pinned (`pyproject.toml` `[dev]` = `.pre-commit-config.yaml`); bump both
+  together.
 
 ## Workflow notes for Claude
 

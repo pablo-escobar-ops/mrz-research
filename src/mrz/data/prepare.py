@@ -16,6 +16,7 @@ from mrz.utils.archive import pack_directory, unpack
 from mrz.utils.config import StrictModel
 from mrz.utils.logging import get_logger
 from mrz.utils.progress import track
+from mrz.utils.provenance import write_sidecar
 
 logger = get_logger(__name__)
 
@@ -59,6 +60,8 @@ def build_manifest(
     path = manifests_root / f"{name}.jsonl"
     mf.write_manifest(records, path)
     mf.dump_summary(records, manifests_root / f"{name}.summary.json")
+    # <name>.jsonl.provenance.json: sha256, commit and time, so runs can pin this exact file.
+    write_sidecar(path, {"records": len(records), "config": config.model_dump(mode="json")})
     logger.info("%s: %s", name, mf.summarize(records))
     return records
 

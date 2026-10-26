@@ -4,12 +4,18 @@ Layout::
 
     runs/<YYYYmmdd-HHMMSS>_<name>_<git-sha7>/
         config.resolved.yaml  env.json  git.json  train.log  tb/  checkpoints/  metrics.json
+        sessions.jsonl         one line per start/resume: commit, dirty flag, all packages
+        requirements.freeze.txt  latest session's packages (pip install -r)
+        diffs/session-<n>.patch  uncommitted changes, if the code was dirty
+        inputs.json            sha256 of every input file, per session
+
+See docs/REPRODUCIBILITY.md for how these are used to reproduce or audit a result.
 """
 
 import json
 import platform
-import subprocess
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from importlib import metadata
@@ -20,6 +26,23 @@ from pydantic import BaseModel
 
 from mrz.utils.config import dump_config
 from mrz.utils.logging import configure_logging, get_logger
+from mrz.utils.provenance import (
+    fingerprint,
+    freeze,
+    git_diff,
+    git_info,
+    installed_packages,
+    now_utc,
+)
+
+__all__ = [
+    "RunContext",
+    "environment_info",
+    "find_resumable_run",
+    "git_info",
+    "resolve_checkpoint",
+    "start_run",
+]
 
 logger = get_logger(__name__)
 
@@ -36,7 +59,8 @@ _TRACKED_PACKAGES = (
     "onnxruntime",
 )
 _LAST_CHECKPOINT = Path("checkpoints") / "last.pt"
-_REPO_ROOT = Path(__file__).resolve().parents[3]  # src/mrz/utils/run.py -> repository root
+_SESSIONS = "sessions.jsonl"
+_INPUTS = "inputs.json"
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,29 +100,44 @@ class RunContext:
         path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
         return path
 
+    def sessions(self) -> list[dict[str, Any]]:
+        """Every start/resume of this run, oldest first (``sessions.jsonl``)."""
+        path = self.root / _SESSIONS
+        if not path.is_file():
+            return []
+        with path.open(encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
 
-def git_info(repo: Path | None = None) -> dict[str, Any]:
-    """Commit sha and dirty flag of the code that is running (None values outside git).
+    def record_inputs(self, inputs: Mapping[str, Path]) -> dict[str, dict[str, Any]]:
+        """Fingerprint the files this session consumes and append them to ``inputs.json``.
 
-    Args:
-        repo: Repository to inspect. Default: the checkout this package is imported from
-            (``src/mrz/..``), not the working directory: on Colab the notebook runs in
-            ``/content`` while the code lives in ``/content/mrz-research``. ``dirty`` only
-            counts tracked files (an editable install adds untracked build metadata).
-    """
-    repo = repo or _REPO_ROOT
+        Each session (start or resume) adds one entry. If a resumed session sees different
+        content for an input than the first session, a warning is logged: the run then mixes
+        inputs, which its results must mention.
 
-    def _git(*args: str) -> str | None:
-        try:
-            out = subprocess.run(
-                ["git", *args], cwd=repo, capture_output=True, text=True, check=True, timeout=10
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return out.stdout.strip()
+        Args:
+            inputs: Name -> file (manifest, cache index, init checkpoint, font, ...).
 
-    status = _git("status", "--porcelain", "--untracked-files=no")
-    return {"sha": _git("rev-parse", "HEAD"), "dirty": bool(status) if status is not None else None}
+        Returns:
+            The fingerprints of this session.
+        """
+        prints = {name: fingerprint(path) for name, path in sorted(inputs.items())}
+        path = self.root / _INPUTS
+        history: list[dict[str, Any]] = (
+            json.loads(path.read_text(encoding="utf-8"))["sessions"] if path.is_file() else []
+        )
+        if history:
+            first = history[0]["inputs"]
+            changed = [
+                name
+                for name, fp in prints.items()
+                if name in first and first[name].get("sha256") != fp.get("sha256")
+            ]
+            if changed:
+                logger.warning("inputs changed since this run started: %s", changed)
+        history.append({"recorded": now_utc(), "session": len(self.sessions()), "inputs": prints})
+        self.write_json(_INPUTS, {"sessions": history})
+        return prints
 
 
 def environment_info() -> dict[str, Any]:
@@ -159,8 +198,16 @@ def start_run(
 ) -> tuple[RunContext, bool]:
     """Create a run directory, or reopen the latest resumable run with the same name.
 
-    Logging is redirected to ``<run>/train.log``. The resolved config, environment and git
-    state are (re)written so the directory always describes the code that last touched it.
+    Logging is redirected to ``<run>/train.log``. Every call (start or resume) records a
+    session, so a run resumed under other code or packages stays traceable:
+
+    * ``sessions.jsonl``: one line per session (time, resumed, git commit and dirty flag,
+      Python, platform, accelerator, every installed package with its version);
+    * ``requirements.freeze.txt``: the latest session's packages, ``pip install -r`` ready;
+    * ``diffs/session-<n>.patch``: uncommitted changes, only if the code was dirty;
+    * ``config.resolved.yaml``, ``env.json`` and ``git.json``: the latest session, as before.
+
+    Input files are fingerprinted separately with ``RunContext.record_inputs``.
 
     Returns:
         The run context and whether it is a resumed run.
@@ -176,7 +223,29 @@ def start_run(
 
     configure_logging(log_file=run.root / "train.log")
     dump_config(config, run.root / "config.resolved.yaml")
-    run.write_json("env.json", environment_info())
-    run.write_json("git.json", git_info())
-    logger.info("%s run %s", "Resuming" if resumed else "Started", run.root)
+    env, git, packages = environment_info(), git_info(), installed_packages()
+    run.write_json("env.json", env)
+    run.write_json("git.json", git)
+    (run.root / "requirements.freeze.txt").write_text(freeze(packages), encoding="utf-8")
+    session = len(run.sessions())
+    patch = None
+    if git["dirty"]:
+        patch = Path("diffs") / f"session-{session}.patch"
+        (run.root / "diffs").mkdir(exist_ok=True)
+        (run.root / patch).write_text(git_diff(), encoding="utf-8")
+        logger.warning("code has uncommitted changes; saved to %s", run.root / patch)
+    entry = {
+        "session": session,
+        "started": now_utc(),
+        "resumed": resumed,
+        "git": git,
+        "patch": None if patch is None else patch.as_posix(),
+        "python": env["python"],
+        "platform": env["platform"],
+        "gpu": env.get("gpu"),
+        "packages": packages,
+    }
+    with (run.root / _SESSIONS).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+    logger.info("%s run %s (session %d)", "Resuming" if resumed else "Started", run.root, session)
     return run, resumed

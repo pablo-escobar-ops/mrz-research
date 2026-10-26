@@ -172,6 +172,20 @@ def steps_per_epoch(n_train: int, cfg: DetTrainConfig) -> int:
     return max(1, n_train // (cfg.batch_size * cfg.grad_accum))
 
 
+def training_inputs(cfg: DetTrainConfig, paths: DetTrainPaths) -> dict[str, Path]:
+    """Files a training session consumes, for ``RunContext.record_inputs``.
+
+    The detector caches are rebuilt on every session (``ensure_cache``), so their index and
+    its provenance sidecar (which pins the manifest it was built from) are recorded each time.
+    """
+    inputs: dict[str, Path] = {}
+    for source in (*cfg.data.train, *cfg.data.val):
+        cache_dir = paths.cache_root / source.dataset
+        for name in ("index.jsonl", "index.jsonl.provenance.json", "cache.json"):
+            inputs[f"det_cache/{source.dataset}/{name}"] = cache_dir / name
+    return inputs
+
+
 def train(cfg: DetTrainConfig, paths: DetTrainPaths, resume: bool = True) -> RunContext:
     """Run (or resume) one detector training run. Returns the run directory."""
     seed_everything(cfg.seed)
@@ -184,6 +198,7 @@ def train(cfg: DetTrainConfig, paths: DetTrainPaths, resume: bool = True) -> Run
         raise ValueError("data.train needs at least one source")
     train_set = _dataset(cfg.data.train, paths, size, cfg.seed, cfg.data.augment)
     val_sets = [_dataset((s,), paths, size, cfg.seed, None) for s in cfg.data.val]
+    run.record_inputs(training_inputs(cfg, paths))
     per_epoch = steps_per_epoch(len(train_set), cfg)
     total_steps = per_epoch * cfg.epochs
 

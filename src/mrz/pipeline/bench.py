@@ -12,7 +12,7 @@ For each detector candidate the notebook measures, on the Exp-2 test sets:
 This module holds the configuration and the glue; the notebook only calls it.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 
@@ -55,6 +55,21 @@ def load_test_records(manifests_dir: Path, name: str, stride: int = 1) -> list[M
     """
     records = [r for r in read_manifest(manifests_dir / f"{name}.jsonl") if e2e_usable(r)]
     return records[::stride]
+
+
+def benchmark_inputs(
+    checkpoints: Mapping[str, Path], manifests_dir: Path, datasets: Sequence[str]
+) -> dict[str, Path]:
+    """Files a benchmark run consumes, for ``RunContext.record_inputs``.
+
+    The model checkpoints, and each test manifest with its provenance sidecar (which pins the
+    code that built it).
+    """
+    inputs = {f"checkpoint/{key}": path for key, path in checkpoints.items()}
+    for name in datasets:
+        for suffix in (".jsonl", ".jsonl.provenance.json"):
+            inputs[f"manifest/{name}{suffix}"] = manifests_dir / f"{name}{suffix}"
+    return inputs
 
 
 def ablation_configs(base: PipelineConfig) -> dict[str, PipelineConfig]:

@@ -9,6 +9,7 @@ from typing import Protocol, TypeVar
 
 from mrz.data.schema import ManifestRecord, Split
 from mrz.utils.logging import get_logger
+from mrz.utils.provenance import sha256_file
 
 logger = get_logger(__name__)
 
@@ -51,11 +52,7 @@ def read_manifest(path: Path) -> list[ManifestRecord]:
 
 def file_sha256(path: Path) -> str:
     """Content hash of a file (recorded in run dirs to pin the exact manifest used)."""
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return sha256_file(path)
 
 
 # --- task views (paper, Sec. II-E: task-specific filtering) -------------------------------
