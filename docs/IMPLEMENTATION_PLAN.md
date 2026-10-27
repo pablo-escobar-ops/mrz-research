@@ -208,6 +208,11 @@ U-Net 69.5 / 81.3 full-MRZ (per-image means).
       localization, recognizer (+ optional detector) fine-tune, baseline-vs-fine-tuned benchmark
       (crops + end to end, greedy + regex), ONNX export, aggregate-only reports with a leak scan,
       integrity-checked zip. Verified end to end from an unpacked bundle (TESTING V17).
+- [x] On-prem notebook `09_onprem_finetune.ipynb`: the same workflow one step per section,
+      with figures after each (`mrz.private.plots`: data and splits, localization, training
+      curves, OCR and end-to-end benchmark with CIs and a significance verdict, failure modes,
+      accuracy by format / capture / MRZ field); aggregate figures saved to `report/figures/`
+      (TESTING V18).
 - [ ] Build the bundle with notebook 08, transfer it, run it on the company machine; record the
       returned `report/` in `docs/RESULTS.md`.
 - Improvements: checksum-aware post-processing, curved-document rectification, TD2 coverage.

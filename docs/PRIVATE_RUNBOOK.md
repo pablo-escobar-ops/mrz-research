@@ -42,7 +42,7 @@ python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\
 ```bash
 # PyTorch first, matching the machine's CUDA (https://pytorch.org/get-started/locally/), e.g.:
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
-pip install -e ".[train,export]"
+pip install -e ".[train,export,notebook]"   # notebook = Jupyter + figures (section 5)
 ```
 
 **Offline**: build a wheelhouse on a machine with internet access **and the same OS, Python
@@ -51,10 +51,10 @@ version and CPU architecture**, copy it over, then install from it:
 ```bash
 # on the connected machine, from the bundle root:
 pip download -d wheelhouse torch torchvision --index-url https://download.pytorch.org/whl/cu124
-pip download -d wheelhouse ".[train,export]"
+pip download -d wheelhouse ".[train,export,notebook]"
 # on the company machine:
 pip install --no-index --find-links wheelhouse torch torchvision
-pip install --no-index --find-links wheelhouse -e ".[train,export]"
+pip install --no-index --find-links wheelhouse -e ".[train,export,notebook]"
 ```
 
 Then check the environment (writes `work/report/env.json`):
@@ -97,7 +97,21 @@ In `configs/private/onprem.yaml`:
 
 ## 5. Run
 
-From the bundle root, each step on its own or everything at once:
+**Recommended: the notebook.** From the bundle root:
+
+```bash
+jupyter lab notebooks/09_onprem_finetune.ipynb
+```
+
+It runs the steps below one section at a time, explains each, and shows figures after
+every step: the data and its splits, how the MRZ lines were located, the fine-tuning curves,
+and the baseline vs fine-tuned benchmark (accuracy and CER with 95% intervals, a
+significance verdict, failure modes, latency, and accuracy by MRZ format, capture and field).
+The aggregate figures are also saved to `work/report/figures/`. Settings can be overridden in
+its first code cell. Clear its outputs before copying the notebook anywhere.
+
+**Or the command line**, each step on its own or everything at once (same steps, same
+reports, no figures):
 
 ```bash
 python -m mrz.private all                  # = the steps below in order
@@ -137,7 +151,9 @@ python -m mrz.private scan               # must end with "leak scan passed"
 ```
 
 It contains: `env.json`, `intake.json`, `prepare.json`, `finetune_ocr.json`,
-`finetune_det.json`, `benchmark.json`, `benchmark.md`, `export.json`. Aggregate numbers only.
+`finetune_det.json`, `benchmark.json`, `benchmark.md`, `export.json`, and from the notebook
+`e2e_breakdown.json` and `figures/*.png`. Aggregate numbers only. Never bring back the notebook
+file itself with outputs: its optional failure gallery shows company images and MRZ text.
 
 The fine-tuned models (`work/onprem_only/runs/*/checkpoints/best.pt`, `onprem_only/onnx/`) were
 trained on company data: whether they may leave the premises is a company decision.

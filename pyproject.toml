@@ -39,6 +39,12 @@ export = [
     "onnx>=1.15",
     "onnxruntime>=1.20",
 ]
+# On-prem notebook 09 (figures, Jupyter with progress-bar widgets). Colab ships these.
+notebook = [
+    "matplotlib>=3.7",
+    "jupyterlab>=4.0",
+    "ipywidgets>=8.0",
+]
 # Lint/type tools are pinned exactly: their output depends on the version, and local runs,
 # pre-commit (.pre-commit-config.yaml) and CI (.github/workflows/ci.yml) must agree.
 dev = [
@@ -106,6 +112,8 @@ module = [
     "segmentation_models_pytorch.*",
     "onnx.*",
     "onnxruntime.*",
+    "matplotlib.*",
+    "tensorboard.*",
 ]
 ignore_missing_imports = true
 

@@ -116,6 +116,8 @@ def test_runs_are_named_by_data_selection() -> None:
         return _run_name("ft", cfg)
 
     assert len({name(), name(finetune_subset=0.5), name(subset_seed=1), name(split_seed=1)}) == 4
+    # resolve_checkpoint takes a name with a suffix for a file path
+    assert name(finetune_subset=0.25) == "ft_subset0p25_seeds0-0"
 
 
 def test_summary_and_reports_carry_no_identifying_content(tmp_path: Path) -> None:
