@@ -112,6 +112,9 @@ def test_every_figure_renders_and_saves(tmp_path: Path) -> None:
     }
     for name, fig in figures.items():
         assert plots.save(fig, tmp_path, name).stat().st_size > 1000
+    # The notebook's display call saves aggregate figures to report/figures on the way.
+    assert plots.show(figures["e2e"], tmp_path / "report", "e2e") is figures["e2e"]
+    assert (tmp_path / "report" / "figures" / "e2e.png").is_file()
 
 
 def test_breakdown_by_format_field_and_change() -> None:

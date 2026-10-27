@@ -194,6 +194,16 @@ def save(fig: "Figure", report_dir: Path, name: str) -> Path:
     return path
 
 
+def show(fig: "Figure", report_dir: Path | None = None, name: str = "") -> "Figure":
+    """Display a figure in the notebook; with ``report_dir``, also ``save`` it there first."""
+    from IPython.display import display
+
+    if report_dir is not None:
+        save(fig, report_dir, name)
+    display(fig)
+    return fig
+
+
 def plot_data(intake: dict[str, Any], prepare: dict[str, Any] | None = None) -> "Figure":
     """Intake and localization: what the company data turned into."""
     with _style():
