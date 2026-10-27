@@ -280,6 +280,114 @@ def plot_data(intake: dict[str, Any], prepare: dict[str, Any] | None = None) -> 
     return fig
 
 
+def _reasons_panel(ax: "Axes", counts: dict[str, int], title: str, empty: str) -> None:
+    """Horizontal bars of counts by (content-free) reason, largest first."""
+    if not counts:
+        _empty(ax, title, empty)
+        return
+    labels = sorted(counts, key=lambda k: counts[k])
+    ax.barh(
+        [textwrap.fill(k, 26) for k in labels], [counts[k] for k in labels], color=BAD, height=0.6
+    )
+    for i, k in enumerate(labels):
+        ax.annotate(
+            str(counts[k]),
+            (counts[k], i),
+            xytext=(3, 0),
+            textcoords="offset points",
+            va="center",
+            fontsize=8.5,
+        )
+    pad = (max(len(labels), 3) - len(labels)) / 2
+    ax.set_ylim(-0.5 - pad, len(labels) - 0.5 + pad)
+    ax.xaxis.get_major_locator().set_params(integer=True)
+    ax.grid(axis="x", color=GRID)
+    ax.grid(axis="y", visible=False)
+    ax.set_title(title, loc="left")
+
+
+def plot_collection(report: dict[str, Any]) -> "Figure":
+    """Dataset collection (``cli.collect_dataset``): days, exclusions, downloads, splits."""
+    parsing = report.get("parsing", {})
+    images = report.get("images", {})
+    csv = report.get("csv", {})
+    with _style():
+        fig, axes = _figure(2, 2, width=5.6, height=3.3)
+        ax = axes[0, 0]
+        per_day = parsing.get("records_per_day", {})
+        if per_day:
+            days = list(per_day)
+            ax.bar(range(len(days)), [per_day[d] for d in days], color=BASELINE, width=0.8)
+            step = max(1, len(days) // 8)  # at most ~8 date labels
+            ax.set_xticks(range(0, len(days), step), days[::step], rotation=30, ha="right")
+            ax.set_ylabel("label records")
+            ax.set_title(f"Label records per day ({len(days)} days)", loc="left")
+        else:
+            _empty(ax, "Label records per day", "no label files parsed")
+        _reasons_panel(
+            axes[0, 1],
+            parsing.get("problems", {}),
+            f"Records excluded or flagged (of {parsing.get('records', 0)})",
+            "every record usable",
+        )
+        ax = axes[1, 0]
+        outcome = {
+            "already on disk": images.get("already_present", 0),
+            "downloaded": images.get("downloaded", 0),
+        }
+        failed = images.get("failed", {})
+        outcome.update({f"failed: {k}": v for k, v in failed.items()})
+        names = list(outcome)
+        ax.barh(
+            [textwrap.fill(n, 24) for n in names],
+            [outcome[n] for n in names],
+            height=0.6,
+            color=[GOOD_LIGHT, GOOD, *[BAD] * len(failed)],
+        )
+        for i, n in enumerate(names):
+            ax.annotate(
+                str(outcome[n]),
+                (outcome[n], i),
+                xytext=(3, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=8.5,
+            )
+        ax.invert_yaxis()
+        ax.grid(axis="x", color=GRID)
+        ax.grid(axis="y", visible=False)
+        ax.set_title(f"Images ({images.get('labelled', 0)} labelled)", loc="left")
+        ax = axes[1, 1]
+        by_split = csv.get("documents_by_split", {})
+        if by_split:
+            splits = [s for s in SPLITS if s in by_split]
+            x = np.arange(len(splits))
+            docs = [by_split[s] for s in splits]
+            imgs = [csv.get("images_by_split", {}).get(s, 0) for s in splits]
+            for offset, values, color, label in (
+                (-0.2, docs, BASELINE, "documents"),
+                (0.2, imgs, MUTED, "images"),
+            ):
+                bars = ax.bar(x + offset, values, width=0.38, color=color, label=label)
+                ax.bar_label(bars, fontsize=8, padding=2)
+            ax.set_xticks(x, splits)
+            ax.margins(y=0.15)
+            ax.legend(fontsize=8, loc="upper right")
+            ax.set_title("Split by document", loc="left")
+        else:
+            _empty(ax, "Split by document", "CSV not written yet")
+        fig.suptitle(
+            f"{parsing.get('labels', 0)} labelled images of {parsing.get('documents', 0)} "
+            f"documents -> {csv.get('rows', 0)} CSV rows; check digits valid on "
+            f"{100 * parsing.get('check_digits_valid_share', 0):.1f}%",
+            color=INK,
+            fontsize=10,
+            x=0.01,
+            ha="left",
+        )
+    return fig
+
+
 # --- training -----------------------------------------------------------------------------
 
 

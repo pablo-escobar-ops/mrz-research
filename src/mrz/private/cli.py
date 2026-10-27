@@ -4,6 +4,8 @@ Steps (``all`` runs them in order; each is idempotent or resumable):
 
 =================  =========================================================================
 ``verify``         check the bundle's files against ``BUNDLE_MANIFEST.json`` (sha256)
+``collect``        download labels (StorageGRID) and images (MinIO), write the dataset CSV;
+                   needs credentials, so it is not part of ``all``
 ``env``            environment report (Python, packages, GPU, CPU, disk)
 ``intake``         validate the company CSV, split by document, take the fine-tuning subset
 ``prepare``        localize MRZ lines, build line-crop (and detector) caches
@@ -30,6 +32,7 @@ from typing import Any
 from pydantic import Field
 
 from mrz.private.benchmark import PrivateBenchmarkConfig
+from mrz.private.collect import CollectConfig
 from mrz.private.intake import IntakeConfig
 from mrz.private.localize import LocalizeConfig
 from mrz.utils.config import StrictModel, load_config
@@ -63,6 +66,7 @@ class OnPremConfig(StrictModel):
     intake: IntakeConfig = Field(default_factory=IntakeConfig)
     localize: LocalizeConfig = Field(default_factory=LocalizeConfig)
     benchmark: PrivateBenchmarkConfig = Field(default_factory=PrivateBenchmarkConfig)
+    collect: CollectConfig = Field(default_factory=CollectConfig)
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +119,7 @@ def step_verify(cfg: OnPremConfig, lay: Layout) -> None:
     from mrz.bundle import verify_bundle
 
     problems = verify_bundle(Path.cwd())
-    _report(cfg, lay, "verify", {"bundle_ok": not problems, "problems": problems})
+    write_report(cfg, lay, "verify", {"bundle_ok": not problems, "problems": problems})
     if problems:
         raise SystemExit(f"bundle verification failed: {problems[:5]}")
 
@@ -135,7 +139,45 @@ def step_env(cfg: OnPremConfig, lay: Layout) -> None:
         "git": git_info(),
         "bundle": _bundle_info(),
     }
-    _report(cfg, lay, "env", payload)
+    write_report(cfg, lay, "env", payload)
+
+
+def step_collect(cfg: OnPremConfig, lay: Layout) -> None:
+    """Download labels (StorageGRID) and images (MinIO), write the dataset CSV.
+
+    Credentials come from ``MRZ_STORAGEGRID_ACCESS_KEY`` / ``MRZ_STORAGEGRID_SECRET_KEY`` and
+    ``MRZ_MINIO_ACCESS_KEY`` / ``MRZ_MINIO_SECRET_KEY`` (notebook 09 asks for them instead).
+    """
+    from mrz.private.collect import credentials_from_env
+
+    labels_creds = credentials_from_env("MRZ_STORAGEGRID")
+    images_creds = credentials_from_env("MRZ_MINIO")
+    if labels_creds is None or images_creds is None:
+        raise SystemExit("set MRZ_STORAGEGRID_* and MRZ_MINIO_* access/secret keys")
+    write_report(cfg, lay, "collect", collect_dataset(cfg, labels_creds, images_creds))
+
+
+def collect_dataset(
+    cfg: OnPremConfig,
+    labels_creds: Any,
+    images_creds: Any,
+    days: list[str] | None = None,
+) -> dict[str, Any]:
+    """All of ``mrz.private.collect``: labels, parsing, images, CSV. Returns the count report."""
+    from mrz.private import collect
+
+    c = cfg.collect
+    labels_client = collect.make_client(c.labels.endpoint, labels_creds, c.workers)
+    report: dict[str, Any] = {
+        "labels_download": collect.download_labels(labels_client, c.labels, c.labels_dir, days)
+    }
+    labels, report["parsing"] = collect.parse_labels(collect.label_files(c.labels_dir))
+    images_client = collect.make_client(c.images.endpoint, images_creds, c.workers)
+    paths, report["images"] = collect.download_images(
+        images_client, c.images, labels, cfg.images_root, c.workers
+    )
+    report["csv"] = collect.write_dataset_csv(labels, paths, cfg.dataset_csv, cfg.intake, c.capture)
+    return report
 
 
 def step_intake(cfg: OnPremConfig, lay: Layout) -> None:
@@ -144,7 +186,7 @@ def step_intake(cfg: OnPremConfig, lay: Layout) -> None:
 
     result = intake(cfg.dataset_csv, cfg.images_root, cfg.intake)
     write_samples(result.samples, lay.samples)
-    _report(cfg, lay, "intake", result.report)
+    write_report(cfg, lay, "intake", result.report)
 
 
 def _pipeline(cfg: OnPremConfig, detector: Path, recognizer: Path, decoder: Any = None) -> Any:
@@ -183,7 +225,7 @@ def step_prepare(cfg: OnPremConfig, lay: Layout) -> None:
         report["detector_cache"] = (
             f"skipped: {len(det)} annotated train/val images < {cfg.detector_finetune_min_images}"
         )
-    _report(cfg, lay, "prepare", report)
+    write_report(cfg, lay, "prepare", report)
 
 
 def _run_name(base: str, cfg: OnPremConfig) -> str:
@@ -212,13 +254,13 @@ def step_finetune_ocr(cfg: OnPremConfig, lay: Layout) -> None:
     )
     run = ocr_train.train(train_cfg, paths)
     metrics = json.loads((run.root / "metrics.json").read_text(encoding="utf-8"))
-    _report(cfg, lay, "finetune_ocr", {"run": run.run_id, "config": train_cfg.name, **metrics})
+    write_report(cfg, lay, "finetune_ocr", {"run": run.run_id, "config": train_cfg.name, **metrics})
 
 
 def step_finetune_det(cfg: OnPremConfig, lay: Layout) -> None:
     """Fine-tune the detector, only if the detector cache could be built."""
     if not (lay.det_root / "private" / "index.jsonl").is_file():
-        _report(cfg, lay, "finetune_det", {"skipped": "not enough annotated MRZ corners"})
+        write_report(cfg, lay, "finetune_det", {"skipped": "not enough annotated MRZ corners"})
         return
     from mrz.detect import train as det_train
 
@@ -232,7 +274,7 @@ def step_finetune_det(cfg: OnPremConfig, lay: Layout) -> None:
         train_cfg, det_train.DetTrainPaths(runs_root=lay.runs, cache_root=lay.det_root)
     )
     metrics = json.loads((run.root / "metrics.json").read_text(encoding="utf-8"))
-    _report(cfg, lay, "finetune_det", {"run": run.run_id, "config": train_cfg.name, **metrics})
+    write_report(cfg, lay, "finetune_det", {"run": run.run_id, "config": train_cfg.name, **metrics})
 
 
 def _finetuned(cfg: OnPremConfig, lay: Layout) -> tuple[Path, Path]:
@@ -305,7 +347,7 @@ def step_benchmark(cfg: OnPremConfig, lay: Layout) -> None:
             lay.onprem / "predictions",
         )
     write_text(lay.report, "benchmark.md", markdown(report))
-    _report(cfg, lay, "benchmark", report)
+    write_report(cfg, lay, "benchmark", report)
 
 
 def step_export(cfg: OnPremConfig, lay: Layout) -> None:
@@ -346,7 +388,7 @@ def step_export(cfg: OnPremConfig, lay: Layout) -> None:
             "max_abs_diff": parity.max_abs_diff,
             "agreement": parity.agreement,
         }
-    _report(cfg, lay, "export", payload)
+    write_report(cfg, lay, "export", payload)
 
 
 def step_scan(cfg: OnPremConfig, lay: Layout) -> None:
@@ -359,6 +401,7 @@ def step_scan(cfg: OnPremConfig, lay: Layout) -> None:
 
 STEPS: dict[str, Callable[[OnPremConfig, Layout], None]] = {
     "verify": step_verify,
+    "collect": step_collect,
     "env": step_env,
     "intake": step_intake,
     "prepare": step_prepare,
@@ -374,7 +417,7 @@ ALL = ("env", "intake", "prepare", "finetune-ocr", "finetune-det", "benchmark", 
 # --- helpers ------------------------------------------------------------------------------------
 
 
-def _report(cfg: OnPremConfig, lay: Layout, name: str, payload: Any) -> None:
+def write_report(cfg: OnPremConfig, lay: Layout, name: str, payload: Any) -> None:
     """Write an aggregate report file, then leak-scan the whole report directory."""
     from mrz.private.report import write_json
 

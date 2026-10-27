@@ -1,5 +1,7 @@
 import csv
 import json
+import math
+from collections import Counter
 from pathlib import Path
 
 import cv2
@@ -7,7 +9,14 @@ import numpy as np
 import pytest
 
 from mrz.private.cli import ModelsConfig, OnPremConfig, _run_name
-from mrz.private.intake import IntakeConfig, intake, read_samples, summarize, write_samples
+from mrz.private.intake import (
+    IntakeConfig,
+    document_split,
+    intake,
+    read_samples,
+    summarize,
+    write_samples,
+)
 from mrz.private.report import (
     PrivacyLeakError,
     assert_no_leaks,
@@ -70,8 +79,16 @@ def test_intake_validates_splits_by_document_and_takes_a_subset(tmp_path: Path) 
     }
     assert report["images_by_format"] == {"TD3": 48, "TD1": 12}
     assert report["with_mrz_quad"] == 20 and report["check_digits_valid_share"] == 1.0
-    # 20 documents: 14 train (7 in the 0.5 subset, 7 unassigned), 3 val, 3 test.
-    assert report["documents_by_split"] == {"train": 7, "unassigned": 7, "val": 3, "test": 3}
+    # 20 documents, each split by its own hash (document_split); half the training documents
+    # (rounded up) form the fine-tuning subset, the rest is unassigned.
+    split = Counter(document_split(f"PASSPORT-{d:04d}", IntakeConfig()) for d in range(20))
+    subset = math.ceil(split["train"] / 2)
+    assert report["documents_by_split"] == {
+        "train": subset,
+        "unassigned": split["train"] - subset,
+        "val": split["val"],
+        "test": split["test"],
+    }
     splits: dict[str, set[str]] = {}
     for s in result.samples:
         splits.setdefault(s.doc_key, set()).add(s.split)

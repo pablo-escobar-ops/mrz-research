@@ -83,6 +83,29 @@ E2E = {
 }
 
 
+COLLECTION = {
+    "parsing": {
+        "records": 140,
+        "labels": 137,
+        "documents": 34,
+        "records_per_day": {"2026-10-01": 41, "2026-10-02": 40},
+        "problems": {"mrz_text length matches no ICAO layout": 1},
+        "check_digits_valid_share": 0.99,
+    },
+    "images": {
+        "labelled": 137,
+        "already_present": 0,
+        "downloaded": 136,
+        "failed": {"image not found in the bucket": 1},
+    },
+    "csv": {
+        "rows": 136,
+        "images_by_split": {"train": 104, "val": 20, "test": 12},
+        "documents_by_split": {"train": 26, "val": 5, "test": 3},
+    },
+}
+
+
 def _pred(image_id: str, pred: list[str], cer: float) -> E2EPrediction:
     return E2EPrediction(
         image_id=image_id,
@@ -109,6 +132,8 @@ def test_every_figure_renders_and_saves(tmp_path: Path) -> None:
         "confusions": plots.plot_confusions(OCR),
         "e2e": plots.plot_e2e(E2E),
         "e2e_skipped": plots.plot_e2e({}),
+        "collection": plots.plot_collection(COLLECTION),
+        "collection_empty": plots.plot_collection({}),
     }
     for name, fig in figures.items():
         assert plots.save(fig, tmp_path, name).stat().st_size > 1000

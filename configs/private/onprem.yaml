@@ -33,3 +33,21 @@ benchmark:
   end_to_end: true
   e2e_batch_size: 4
   io_workers: 2
+collect:                                # notebook 09 section 2 / `python -m mrz.private collect`
+  labels:                               # StorageGRID: label JSON files
+    endpoint:
+      endpoint_url: ""                  # e.g. https://storagegrid.company.local:10443
+      verify_tls: true                  # or the path of the company CA bundle (PEM)
+    bucket: analytics
+    prefix: extractions/staging/        # holds the d=YYYY-MM-DD/ folders
+    days_from: null                     # YYYY-MM-DD, inclusive; null = every day folder
+    days_to: null
+  images:                               # MinIO: fields.image_id is an object of this bucket
+    endpoint:
+      endpoint_url: ""                  # e.g. https://minio.company.local:9000
+      verify_tls: true
+    bucket: ""                          # REQUIRED: the bucket holding the images
+    key_template: "{image_id}"          # object key of an image, e.g. "uploads/{image_id}"
+  labels_dir: private_data/labels       # local mirror of the label files (on-prem only)
+  workers: 16                           # parallel image downloads
+  capture: null                         # photo / scan_upright / ... if known for all images
