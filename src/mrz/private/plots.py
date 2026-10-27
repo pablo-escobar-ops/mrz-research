@@ -195,11 +195,16 @@ def save(fig: "Figure", report_dir: Path, name: str) -> Path:
 
 
 def show(fig: "Figure", report_dir: Path | None = None, name: str = "") -> "Figure":
-    """Display a figure in the notebook; with ``report_dir``, also ``save`` it there first."""
-    from IPython.display import display
+    """Display a figure in the notebook; with ``report_dir``, also ``save`` it there first.
 
+    Outside IPython (scripts, tests) the figure is only saved.
+    """
     if report_dir is not None:
         save(fig, report_dir, name)
+    try:
+        from IPython.display import display
+    except ImportError:
+        return fig
     display(fig)
     return fig
 
