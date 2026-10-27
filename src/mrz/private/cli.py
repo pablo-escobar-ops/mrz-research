@@ -36,6 +36,7 @@ from mrz.utils.config import StrictModel, load_config
 from mrz.utils.logging import configure_logging, get_logger
 
 logger = get_logger(__name__)
+DEFAULT_CONFIG = Path("configs/private/onprem.yaml")
 
 
 class ModelsConfig(StrictModel):
@@ -192,7 +193,8 @@ def _run_name(base: str, cfg: OnPremConfig) -> str:
     of reopening (and reporting) the previous one.
     """
     i = cfg.intake
-    return f"{base}_subset{i.finetune_subset:g}_seeds{i.split_seed}-{i.subset_seed}"
+    subset = f"{i.finetune_subset:g}".replace(".", "p")  # a dot would read as a file suffix
+    return f"{base}_subset{subset}_seeds{i.split_seed}-{i.subset_seed}"
 
 
 def step_finetune_ocr(cfg: OnPremConfig, lay: Layout) -> None:
@@ -249,6 +251,22 @@ def _finetuned(cfg: OnPremConfig, lay: Layout) -> tuple[Path, Path]:
     except FileNotFoundError:
         det = cfg.models.detector
     return ocr, det
+
+
+def finetune_runs(cfg: OnPremConfig, lay: Layout) -> dict[str, Path | None]:
+    """Latest run directory of each fine-tune (``ocr``, ``detector``), finished or not."""
+    from mrz.detect import train as det_train
+    from mrz.ocr import train as ocr_train
+
+    out: dict[str, Path | None] = {}
+    for key, path, model in (
+        ("ocr", cfg.ocr_finetune_config, ocr_train.OcrTrainConfig),
+        ("detector", cfg.detector_finetune_config, det_train.DetTrainConfig),
+    ):
+        name = _run_name(load_config(path, model).name, cfg)
+        runs = sorted(p for p in lay.runs.glob(f"*_{name}_*") if p.is_dir())
+        out[key] = runs[-1] if runs else None
+    return out
 
 
 def step_benchmark(cfg: OnPremConfig, lay: Layout) -> None:
@@ -372,22 +390,53 @@ def _bundle_info() -> dict[str, Any] | None:
     return {k: data.get(k) for k in ("bundle", "created", "git", "models")}
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
-    parser = argparse.ArgumentParser(prog="python -m mrz.private", description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("configs/private/onprem.yaml"))
-    parser.add_argument("step", choices=[*STEPS, "all"])
-    args = parser.parse_args(argv)
-    cfg = load_config(args.config, OnPremConfig)
+def bundle_root(start: Path | None = None) -> Path:
+    """The bundle (or repository) root at or above ``start``: relative config paths start there.
+
+    Raises:
+        FileNotFoundError: if no parent holds ``BUNDLE_MANIFEST.json`` or ``pyproject.toml``.
+    """
+    start = (start or Path.cwd()).resolve()
+    for folder in (start, *start.parents):
+        if (folder / "BUNDLE_MANIFEST.json").is_file() or (folder / "pyproject.toml").is_file():
+            return folder
+    raise FileNotFoundError(f"no bundle root at or above {start}")
+
+
+def open_workflow(
+    config: Path = DEFAULT_CONFIG, overrides: dict[str, Any] | None = None
+) -> tuple[OnPremConfig, Layout]:
+    """Load the config (relative to the current directory), set up logging and seeds.
+
+    Args:
+        config: ``configs/private/onprem.yaml`` or a copy of it.
+        overrides: Dotted keys, e.g. ``{"intake.finetune_subset": 0.25}`` (notebook 09).
+    """
+    from mrz.utils.seed import seed_everything
+
+    cfg = load_config(config, OnPremConfig, overrides)
     lay = Layout(cfg.workdir)
     lay.onprem.mkdir(parents=True, exist_ok=True)
     configure_logging(log_file=lay.onprem / "onprem.log")
-    from mrz.utils.seed import seed_everything
-
     seed_everything(0)
+    return cfg, lay
+
+
+def run_step(step: str, cfg: OnPremConfig, lay: Layout) -> None:
+    """Run one workflow step (``STEPS``) by name."""
+    logger.info("=== step %s", step)
+    STEPS[step](cfg, lay)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point."""
+    parser = argparse.ArgumentParser(prog="python -m mrz.private", description=__doc__)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("step", choices=[*STEPS, "all"])
+    args = parser.parse_args(argv)
+    cfg, lay = open_workflow(args.config)
     for step in ALL if args.step == "all" else (args.step,):
-        logger.info("=== step %s", step)
-        STEPS[step](cfg, lay)
+        run_step(step, cfg, lay)
     return 0
 
 
