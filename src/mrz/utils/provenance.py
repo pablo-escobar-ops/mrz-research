@@ -65,9 +65,11 @@ def git_info(repo: Path | None = None) -> dict[str, Any]:
     ``BUNDLE_MANIFEST.json`` and ``dirty`` means "a bundled file changed since packaging".
     """
     repo = repo or REPO_ROOT
+    if not (repo / ".git").exists():  # else git would report an enclosing repository
+        if (repo / BUNDLE_MANIFEST).is_file():
+            return _bundle_git_info(repo)
+        return {"sha": None, "dirty": None}
     sha = _git(repo, "rev-parse", "HEAD")
-    if sha is None and (repo / BUNDLE_MANIFEST).is_file():
-        return _bundle_git_info(repo)
     status = _git(repo, "status", "--porcelain", "--untracked-files=no")
     return {
         "sha": sha.strip() if sha else None,

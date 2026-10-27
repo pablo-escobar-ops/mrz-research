@@ -19,6 +19,9 @@ from mrz.core.parse import parse_mrz
 from mrz.private.intake import read_rows
 
 _MIN_TOKEN = 4  # shorter name/number fragments are too common to be identifying
+# Digit-only secrets (numeric ids, file stems, document numbers) must match a whole number and
+# be at least this long: a 4-digit id would otherwise hit metrics such as "0.9615384".
+_MIN_NUMERIC = 6
 
 
 class PrivacyLeakError(RuntimeError):
@@ -75,7 +78,11 @@ def scan_for_leaks(report_dir: Path, secrets: Iterable[str]) -> list[tuple[str, 
 
     The secret itself is never returned or logged.
     """
-    needles = [s.upper() for s in secrets if s]
+    needles = [
+        re.compile(rf"(?<!\d){re.escape(s)}(?!\d)") if s.isdigit() else re.compile(re.escape(s))
+        for s in {s.upper() for s in secrets if s}
+        if not s.isdigit() or len(s) >= _MIN_NUMERIC
+    ]
     hits: list[tuple[str, str]] = []
     for path in sorted(p for p in report_dir.rglob("*") if p.is_file()):
         try:
@@ -83,7 +90,7 @@ def scan_for_leaks(report_dir: Path, secrets: Iterable[str]) -> list[tuple[str, 
         except OSError:
             hits.append((path.name, "unreadable"))
             continue
-        if any(needle in text for needle in needles):
+        if any(needle.search(text) for needle in needles):
             hits.append((path.name, "identifying content from the company dataset"))
     return hits
 

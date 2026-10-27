@@ -177,6 +177,11 @@ def assign_splits(samples: Sequence[PrivateSample], config: IntakeConfig) -> lis
     docs = _ranked((s.doc_key for s in samples), f"split:{config.split_seed}")
     n_train = round(config.train_fraction * len(docs))
     n_val = round(config.val_fraction * len(docs))
+    counts = {"train": n_train, "val": n_val, "test": len(docs) - n_train - n_val}
+    if min(counts.values()) < 1:
+        raise ValueError(
+            f"too few documents ({len(docs)}) for a train/val/test split by document: {counts}"
+        )
     split_of: dict[str, Split] = {}
     for i, doc in enumerate(docs):
         split_of[doc] = "train" if i < n_train else "val" if i < n_train + n_val else "test"

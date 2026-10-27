@@ -185,12 +185,23 @@ def step_prepare(cfg: OnPremConfig, lay: Layout) -> None:
     _report(cfg, lay, "prepare", report)
 
 
+def _run_name(base: str, cfg: OnPremConfig) -> str:
+    """Fine-tune run name tagged with the data selection.
+
+    Runs resume by name, so another ``finetune_subset`` or seed must start its own run instead
+    of reopening (and reporting) the previous one.
+    """
+    i = cfg.intake
+    return f"{base}_subset{i.finetune_subset:g}_seeds{i.split_seed}-{i.subset_seed}"
+
+
 def step_finetune_ocr(cfg: OnPremConfig, lay: Layout) -> None:
     """Fine-tune the recognizer from the shipped baseline (resumable)."""
     from mrz.ocr import train as ocr_train
 
     overrides = {"init.checkpoint": str(cfg.models.ocr.resolve()), **cfg.ocr_finetune_overrides}
     train_cfg = load_config(cfg.ocr_finetune_config, ocr_train.OcrTrainConfig, overrides)
+    train_cfg = train_cfg.model_copy(update={"name": _run_name(train_cfg.name, cfg)})
     paths = ocr_train.TrainPaths(
         runs_root=lay.runs,
         crops_root=lay.crops_root,
@@ -214,6 +225,7 @@ def step_finetune_det(cfg: OnPremConfig, lay: Layout) -> None:
         **cfg.detector_finetune_overrides,
     }
     train_cfg = load_config(cfg.detector_finetune_config, det_train.DetTrainConfig, overrides)
+    train_cfg = train_cfg.model_copy(update={"name": _run_name(train_cfg.name, cfg)})
     run = det_train.train(
         train_cfg, det_train.DetTrainPaths(runs_root=lay.runs, cache_root=lay.det_root)
     )
@@ -227,9 +239,11 @@ def _finetuned(cfg: OnPremConfig, lay: Layout) -> tuple[Path, Path]:
     from mrz.ocr import train as ocr_train
     from mrz.utils.run import resolve_checkpoint
 
-    ocr_name = load_config(cfg.ocr_finetune_config, ocr_train.OcrTrainConfig).name
+    ocr_name = _run_name(load_config(cfg.ocr_finetune_config, ocr_train.OcrTrainConfig).name, cfg)
     ocr = resolve_checkpoint(ocr_name, lay.runs)
-    det_name = load_config(cfg.detector_finetune_config, det_train.DetTrainConfig).name
+    det_name = _run_name(
+        load_config(cfg.detector_finetune_config, det_train.DetTrainConfig).name, cfg
+    )
     try:
         det = resolve_checkpoint(det_name, lay.runs)
     except FileNotFoundError:
