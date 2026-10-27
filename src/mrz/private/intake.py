@@ -10,12 +10,15 @@ Input contract (``templates/private_dataset_template.csv``):
 | ``mrz_line3`` | TD1 only | third line of ID cards |
 | ``capture`` | no | ``photo`` (default), ``scan_upright``, ``scan_rotated``, ``frame`` |
 | ``mrz_quad`` | no | MRZ block corners ``x1 y1 ... x4 y4`` (TL, TR, BR, BL; see below) |
+| ``split`` | no | ``train`` / ``val`` / ``test`` per document (``mrz.private.collect`` writes it) |
 
 ``mrz_quad`` is in pixels of the image as displayed (EXIF orientation applied), around all MRZ
 lines. It enables detector fine-tuning; without it, lines are located by the baseline models.
 
 Rows that fail validation are excluded and **counted** (never printed with their content).
-Splits are by document (paper, Exp 3: 70/15/15). The fine-tuning subset is a seeded share of
+Splits are by document (paper, Exp 3: 70/15/15): the ``split`` column if the CSV has one,
+otherwise ``document_split`` (a seeded hash of the document id, so a document keeps its split
+when more data is added). The fine-tuning subset is a seeded share of
 the *training documents*; the remaining training documents are marked ``unassigned`` and not
 used. Identifiers written anywhere are hashes: company file names and document ids can
 themselves be personal data.
@@ -28,7 +31,7 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import Field, model_validator
 
@@ -45,7 +48,8 @@ from mrz.utils.progress import track
 logger = get_logger(__name__)
 
 REQUIRED_COLUMNS = ("image_path", "doc_id", "mrz_line1", "mrz_line2")
-OPTIONAL_COLUMNS = ("mrz_line3", "capture", "mrz_quad")
+OPTIONAL_COLUMNS = ("mrz_line3", "capture", "mrz_quad", "split")
+_SPLITS: frozenset[str] = frozenset({"train", "val", "test"})
 _CAPTURES: frozenset[str] = frozenset({"photo", "scan_upright", "scan_rotated", "frame"})
 
 
@@ -172,19 +176,48 @@ def _ranked(keys: Iterable[str], salt: str) -> list[str]:
     return sorted(set(keys), key=lambda k: hashlib.sha256(f"{salt}:{k}".encode()).hexdigest())
 
 
-def assign_splits(samples: Sequence[PrivateSample], config: IntakeConfig) -> list[PrivateSample]:
-    """Document-level train/val/test split, then the fine-tuning subset of training documents."""
-    docs = _ranked((s.doc_key for s in samples), f"split:{config.split_seed}")
-    n_train = round(config.train_fraction * len(docs))
-    n_val = round(config.val_fraction * len(docs))
-    counts = {"train": n_train, "val": n_val, "test": len(docs) - n_train - n_val}
-    if min(counts.values()) < 1:
-        raise ValueError(
-            f"too few documents ({len(docs)}) for a train/val/test split by document: {counts}"
-        )
+def document_split(doc_id: str, config: IntakeConfig) -> Split:
+    """Train / val / test of one document, from a seeded hash of its id alone.
+
+    A document's split never depends on the other documents, so it stays the same when the
+    dataset grows (new days of data): a test document can never move into training.
+    """
+    return _split_of_key(stable_hash(doc_id, "doc"), config)
+
+
+def _split_of_key(doc_key: str, config: IntakeConfig) -> Split:
+    digest = hashlib.sha256(f"split:{config.split_seed}:{doc_key}".encode())
+    u = int(digest.hexdigest()[:15], 16) / 16**15  # uniform in [0, 1)
+    if u < config.train_fraction:
+        return "train"
+    return "val" if u < config.train_fraction + config.val_fraction else "test"
+
+
+def assign_splits(
+    samples: Sequence[PrivateSample],
+    config: IntakeConfig,
+    given: dict[str, Split] | None = None,
+) -> list[PrivateSample]:
+    """Document-level train/val/test split, then the fine-tuning subset of training documents.
+
+    Args:
+        samples: Validated samples.
+        config: Fractions, seeds and the fine-tuning subset.
+        given: ``doc_key -> split`` from the CSV's ``split`` column, if it has one; otherwise
+            ``document_split`` decides (the same rule ``mrz.private.collect`` writes).
+
+    Raises:
+        ValueError: if train, val or test would have no document.
+    """
     split_of: dict[str, Split] = {}
-    for i, doc in enumerate(docs):
-        split_of[doc] = "train" if i < n_train else "val" if i < n_train + n_val else "test"
+    for s in samples:
+        split_of[s.doc_key] = (given or {}).get(s.doc_key) or _split_of_key(s.doc_key, config)
+    counts = Counter(split_of.values())
+    if min(counts[k] for k in ("train", "val", "test")) < 1:
+        raise ValueError(
+            f"too few documents ({len(split_of)}) for a train/val/test split by document: "
+            f"{dict(counts)}"
+        )
     train_docs = _ranked(
         (d for d, s in split_of.items() if s == "train"), f"subset:{config.subset_seed}"
     )
@@ -215,7 +248,12 @@ def intake(csv_path: Path, images_root: Path, config: IntakeConfig) -> IntakeRes
     samples: list[PrivateSample] = []
     problems: Counter[str] = Counter()
     seen: set[str] = set()
+    given: dict[str, set[str]] = {}  # doc_key -> splits named in the optional `split` column
     for row in track(rows, "intake", len(rows), "row"):
+        split = (row.get("split") or "").strip().lower()
+        if split and split not in _SPLITS:
+            problems["unknown split value"] += 1
+            continue
         try:
             sample = validate_row(row, images_root, config.default_capture)
         except ValueError as exc:
@@ -226,7 +264,13 @@ def intake(csv_path: Path, images_root: Path, config: IntakeConfig) -> IntakeRes
             continue
         seen.add(sample.sample_id)
         samples.append(sample)
-    samples = assign_splits(samples, config)
+        if split:
+            given.setdefault(sample.doc_key, set()).add(split)
+    conflicting = sum(len(v) > 1 for v in given.values())
+    if conflicting:
+        raise ValueError(f"the split column puts {conflicting} documents in several splits")
+    fixed: dict[str, Split] = {k: cast(Split, next(iter(v))) for k, v in given.items()}
+    samples = assign_splits(samples, config, fixed)
     check_no_leakage(samples)
     report = summarize(samples, rows=len(rows), problems=problems, config=config)
     logger.info("intake: %d of %d rows usable", len(samples), len(rows))

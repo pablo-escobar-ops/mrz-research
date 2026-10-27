@@ -42,7 +42,7 @@ python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\
 ```bash
 # PyTorch first, matching the machine's CUDA (https://pytorch.org/get-started/locally/), e.g.:
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
-pip install -e ".[train,export,notebook]"   # notebook = Jupyter + figures (section 5)
+pip install -e ".[train,export,notebook,storage]"   # Jupyter + figures, StorageGRID/MinIO
 ```
 
 **Offline**: build a wheelhouse on a machine with internet access **and the same OS, Python
@@ -51,10 +51,10 @@ version and CPU architecture**, copy it over, then install from it:
 ```bash
 # on the connected machine, from the bundle root:
 pip download -d wheelhouse torch torchvision --index-url https://download.pytorch.org/whl/cu124
-pip download -d wheelhouse ".[train,export,notebook]"
+pip download -d wheelhouse ".[train,export,notebook,storage]"
 # on the company machine:
 pip install --no-index --find-links wheelhouse torch torchvision
-pip install --no-index --find-links wheelhouse -e ".[train,export,notebook]"
+pip install --no-index --find-links wheelhouse -e ".[train,export,notebook,storage]"
 ```
 
 Then check the environment (writes `work/report/env.json`):
@@ -64,7 +64,35 @@ python -m mrz.private verify      # same integrity check, from Python
 python -m mrz.private env
 ```
 
-## 3. Prepare the company data (the only manual step)
+## 3. Prepare the company data
+
+### 3a. From StorageGRID and MinIO (automatic)
+
+Notebook 09, section 2 (or `python -m mrz.private collect`) builds `private_data/` from the
+company servers. Install the `storage` extra as well (`pip install -e ".[storage]"`, boto3).
+
+1. Every label JSON file under `s3://analytics/extractions/staging/d=YYYY-MM-DD/` (all days,
+   or `collect.labels.days_from` / `days_to`) is mirrored to `private_data/labels/`. Re-runs
+   only fetch new files.
+2. Each record's `fields.image_id` (MinIO object id) and `fields.mrz_text` (the whole MRZ in
+   one string) are parsed. A passport MRZ (88 characters) is cut into its two 44-character
+   lines. The physical document is identified from the MRZ (issuing state + document number +
+   birth date), so several photos of one passport stay in one split.
+3. The images are downloaded from MinIO (`collect.images.bucket`, object key
+   `collect.images.key_template`, default `{image_id}`) to `private_data/images/`, in
+   parallel; images already on disk are skipped.
+4. `private_data/dataset.csv` is written with a `split` column: train / val / test per
+   document (70/15/15, from `intake`), from a seeded hash of the document identity. It never
+   changes when days are added, so a test passport can never move into training.
+
+Settings: `collect` in `configs/private/onprem.yaml`, or the notebook's `COLLECT` cell
+(endpoints, CA bundle, buckets, key template, date range, workers). Credentials are never
+stored: the notebook reads `MRZ_STORAGEGRID_ACCESS_KEY` / `MRZ_STORAGEGRID_SECRET_KEY` and
+`MRZ_MINIO_ACCESS_KEY` / `MRZ_MINIO_SECRET_KEY`, or asks for them (hidden input); the command
+line needs the four variables. Excluded records and failed downloads are counted by reason in
+`work/report/collect.json`.
+
+### 3b. By hand
 
 Put the images under `private_data/images/` and write `private_data/dataset.csv` in the
 format of `templates/private_dataset_template.csv` (UTF-8, header row, one row per image):
@@ -77,6 +105,7 @@ format of `templates/private_dataset_template.csv` (UTF-8, header row, one row p
 | `mrz_line3` | ID cards | third line of TD1 cards (3×30) |
 | `capture` | no | `photo` (default), `scan_upright`, `scan_rotated`, `frame` |
 | `mrz_quad` | no | MRZ block corners `x1 y1 x2 y2 x3 y3 x4 y4`: top-left, top-right, bottom-right, bottom-left of the text block in pixels (as the image is displayed). Needed only to fine-tune the detector (≥ 200 annotated training images) |
+| `split` | no | `train` / `val` / `test`, the same for every image of a document. Empty: decided per document from a seeded hash of `doc_id` (stable as data is added) |
 
 Notes:
 - The MRZ text usually comes from the document database; it must be the **true** MRZ, not an
@@ -151,7 +180,7 @@ python -m mrz.private scan               # must end with "leak scan passed"
 ```
 
 It contains: `env.json`, `intake.json`, `prepare.json`, `finetune_ocr.json`,
-`finetune_det.json`, `benchmark.json`, `benchmark.md`, `export.json`, and from the notebook
+`finetune_det.json`, `benchmark.json`, `benchmark.md`, `export.json`, `collect.json` (if collected), and from the notebook
 `e2e_breakdown.json` and `figures/*.png`. Aggregate numbers only. Never bring back the notebook
 file itself with outputs: its optional failure gallery shows company images and MRZ text.
 

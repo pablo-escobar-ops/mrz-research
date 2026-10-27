@@ -213,6 +213,10 @@ U-Net 69.5 / 81.3 full-MRZ (per-image means).
       curves, OCR and end-to-end benchmark with CIs and a significance verdict, failure modes,
       accuracy by format / capture / MRZ field); aggregate figures saved to `report/figures/`
       (TESTING V18).
+- [x] Dataset collection in notebook 09 section 2 (`mrz.private.collect`, `collect` step):
+      label JSON from StorageGRID (`analytics/extractions/staging/d=YYYY-MM-DD/`), parsed to
+      the CSV (one-string MRZ cut into lines, document id from the MRZ), images from MinIO,
+      and a per-document split from a seeded hash, stable as days are added (TESTING V19).
 - [ ] Build the bundle with notebook 08, transfer it, run it on the company machine; record the
       returned `report/` in `docs/RESULTS.md`.
 - Improvements: checksum-aware post-processing, curved-document rectification, TD2 coverage.

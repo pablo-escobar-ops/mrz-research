@@ -45,6 +45,10 @@ notebook = [
     "jupyterlab>=4.0",
     "ipywidgets>=8.0",
 ]
+# On-prem dataset collection (notebook 09 section 2): S3 API of StorageGRID and MinIO.
+storage = [
+    "boto3>=1.34",
+]
 # Lint/type tools are pinned exactly: their output depends on the version, and local runs,
 # pre-commit (.pre-commit-config.yaml) and CI (.github/workflows/ci.yml) must agree.
 dev = [
@@ -114,6 +118,8 @@ module = [
     "onnxruntime.*",
     "matplotlib.*",
     "tensorboard.*",
+    "boto3.*",
+    "botocore.*",
 ]
 ignore_missing_imports = true
 
