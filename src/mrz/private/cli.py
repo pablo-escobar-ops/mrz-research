@@ -258,12 +258,13 @@ def finetune_runs(cfg: OnPremConfig, lay: Layout) -> dict[str, Path | None]:
     from mrz.detect import train as det_train
     from mrz.ocr import train as ocr_train
 
+    names = {
+        "ocr": load_config(cfg.ocr_finetune_config, ocr_train.OcrTrainConfig).name,
+        "detector": load_config(cfg.detector_finetune_config, det_train.DetTrainConfig).name,
+    }
     out: dict[str, Path | None] = {}
-    for key, path, model in (
-        ("ocr", cfg.ocr_finetune_config, ocr_train.OcrTrainConfig),
-        ("detector", cfg.detector_finetune_config, det_train.DetTrainConfig),
-    ):
-        name = _run_name(load_config(path, model).name, cfg)
+    for key, base in names.items():
+        name = _run_name(base, cfg)
         runs = sorted(p for p in lay.runs.glob(f"*_{name}_*") if p.is_dir())
         out[key] = runs[-1] if runs else None
     return out

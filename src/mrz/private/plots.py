@@ -85,7 +85,7 @@ METRIC_NAMES = {
 LOCALIZATIONS = {"annotated": GOOD, "aligned": GOOD_LIGHT, "failed": BAD}
 
 
-def _figure(rows: int, cols: int, width: float = 4.2, height: float = 3.2) -> tuple[Any, Any]:
+def _figure(rows: int, cols: int, width: float = 4.2, height: float = 3.2) -> tuple["Figure", Any]:
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(
@@ -98,7 +98,8 @@ def _figure(rows: int, cols: int, width: float = 4.2, height: float = 3.2) -> tu
 def _style() -> Any:
     import matplotlib as mpl
 
-    return mpl.rc_context(STYLE)
+    rc: Any = STYLE  # the stubs type rcParams keys as literals
+    return mpl.rc_context(rc)
 
 
 def _model_style(variant: str) -> dict[str, Any]:
@@ -283,7 +284,7 @@ def read_scalars(tb_dir: Path) -> dict[str, tuple[list[int], list[float]]]:
 def plot_training(run_dir: Path, title: str) -> "Figure":
     """Loss, learning rate and every validation metric of one fine-tuning run."""
     scalars = read_scalars(run_dir / "tb")
-    tags = [t for t in ("train/loss", "train/lr") if t in scalars]
+    tags: list[str] = [t for t in ("train/loss", "train/lr") if t in scalars]
     # Validation metrics only: not the set sizes (n_*) or spreads (*_std).
     tags += sorted(
         t
