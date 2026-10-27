@@ -1,7 +1,8 @@
 """Notebook hygiene, as required by CLAUDE.md (enforced here so CI catches violations).
 
 * outputs are never committed (they may contain data samples);
-* every notebook carries the bootstrap cell from ``notebooks/_bootstrap.md`` verbatim;
+* every Colab notebook carries the bootstrap cell from ``notebooks/_bootstrap.md`` verbatim,
+  and the on-prem notebook (``ONPREM``) carries none: it must never clone from GitHub;
 * every code cell is valid Python (IPython ``%`` / ``!`` lines aside);
 * notebooks call ``mrz`` code and never define functions or classes of their own.
 """
@@ -15,6 +16,8 @@ import pytest
 
 NOTEBOOKS_DIR = Path(__file__).resolve().parents[1] / "notebooks"
 NOTEBOOKS = sorted(NOTEBOOKS_DIR.glob("*.ipynb"))
+# Run on the company machine from the unpacked bundle (installed there, no Drive, no git).
+ONPREM = {"09_onprem_finetune.ipynb"}
 _MAGIC = re.compile(r"^\s*[%!]")
 
 
@@ -48,10 +51,12 @@ def test_no_outputs_committed(path: Path) -> None:
 
 @pytest.mark.parametrize("path", NOTEBOOKS, ids=lambda p: p.name)
 def test_bootstrap_cell_is_verbatim(path: Path) -> None:
-    bootstrap = _bootstrap()
     sources = [_source(c).strip() for c in _cells(path) if c["cell_type"] == "code"]
     marked = [s for s in sources if s.startswith("# --- mrz bootstrap")]
-    assert marked == [bootstrap], "copy the cell from notebooks/_bootstrap.md unchanged"
+    if path.name in ONPREM:
+        assert marked == [], "on-prem notebooks run from the bundle: no Colab/GitHub bootstrap"
+    else:
+        assert marked == [_bootstrap()], "copy the cell from notebooks/_bootstrap.md unchanged"
 
 
 @pytest.mark.parametrize("path", NOTEBOOKS, ids=lambda p: p.name)
