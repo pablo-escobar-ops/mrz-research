@@ -22,7 +22,7 @@ from mrz.data.manifest import e2e_usable, read_manifest
 from mrz.data.schema import ManifestRecord
 from mrz.geometry.block import block_candidates
 from mrz.geometry.lines import split_lines
-from mrz.geometry.quads import as_quad, rasterize, reading_axes, scale
+from mrz.geometry.quads import as_quad, rasterize, reading_axes
 from mrz.pipeline.config import PipelineConfig
 
 pytestmark = pytest.mark.data
@@ -35,13 +35,17 @@ def _measure(record: ManifestRecord) -> tuple[int, list[tuple[float, float]]]:
     """Line count, and per line (centre offset, height ratio) in GT line heights."""
     cfg = PipelineConfig()
     image = cv2.cvtColor(read_bgr(DATA / "raw" / record.image_path), cv2.COLOR_BGR2RGB)
-    s = cfg.mask_max_side / max(record.image_width, record.image_height)
+    # Same mask size as MrzPipeline (never upsampled) and the inverse of the pixel-centre mapping
+    # that BlockCandidates.scaled applies on the way back.
+    s = min(1.0, cfg.mask_max_side / max(record.image_width, record.image_height))
     mw, mh = round(record.image_width * s), round(record.image_height * s)
-    quad = scale(as_quad(record.mrz_quad), mw / record.image_width, mh / record.image_height)
+    factor = np.array([mw / record.image_width, mh / record.image_height])
+    quad = (as_quad(record.mrz_quad) + 0.5) * factor - 0.5
     candidates = block_candidates(rasterize([quad], mw, mh)).scaled(
         record.image_width / mw, record.image_height / mh
     )
-    assert candidates.quad is not None, record.image_id
+    if candidates.quad is None:  # a failure to count, not a reason to abort the whole run
+        return 0, []
     split = split_lines(image, candidates.quad, cfg.split.params())
     stats = []
     if split.n_lines == len(record.lines):

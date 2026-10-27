@@ -158,6 +158,8 @@ MIDV-500, ≈ 83.3 on MIDV-LAIT). **Met.**
       refinement; line quads mapped back to the source image (`mrz.geometry.lines`, #25).
 - [x] 180° orientation handling (NOT IN PAPER): optional `try_rotate_180` retry (#27); whether to
       enable it by default is decided from notebook 06's ablation.
+- [ ] Re-measure `height_scale` (1.15, #25) with oracle masks on **MIDV-2020 val** instead of
+      MIDV-LAIT (a test set), and keep it only if the median ink/GT height still lands near 1.
 
 **Exit:** with GT masks as an oracle detector, the line count is correct on ≥ 99% of
 e2e-usable docs. **Met on MIDV-LAIT: 657/657** (quad path; rotated-box path 635/657). MIDV-500

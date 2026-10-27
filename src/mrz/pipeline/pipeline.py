@@ -93,7 +93,7 @@ class StageTimes:
     seconds: dict[str, float] = field(default_factory=lambda: dict.fromkeys(STAGES, 0.0))
     images: int = 0
     ocr_lines: int = 0
-    fallbacks: int = 0  # images that needed more than one candidate round
+    fallbacks: int = 0  # images whose rotated box was read after their 4-corner quad (paper rule)
     line_retries: int = 0  # line-count retries (readings that matched no ICAO layout)
 
     @contextmanager
@@ -302,7 +302,7 @@ class MrzPipeline:
             queues.append(queue)
         best: list[MrzReading] = [MrzReading(failure=c.failure or "empty_mask") for c in candidates]
         flipped = [False] * len(images)
-        round_index = 0
+        fell_back: set[int] = set()  # images whose rotated box was read after their quad
         while True:
             jobs: list[_Job] = []
             for i, queue in enumerate(queues):
@@ -312,6 +312,8 @@ class MrzPipeline:
                 if queue:
                     kind, block, n_lines = queue.pop(0)
                     jobs.append(_Job(i, kind, block, n_lines))
+                    if kind == "rotated" and n_lines is None and candidates[i].quad is not None:
+                        fell_back.add(i)
                 elif (
                     self.config.try_rotate_180
                     and not flipped[i]
@@ -325,8 +327,6 @@ class MrzPipeline:
                     jobs.append(_Job(i, kind_180, rotate_180(previous)))
             if not jobs:
                 break
-            if round_index == 1:
-                times.fallbacks += len(jobs)
             with times.stage("lines"):
                 jobs = self._map(lambda job: self._prepare(job, images[job.image]), jobs)
             for job, reading in zip(jobs, self._recognise(jobs, times), strict=True):
@@ -346,7 +346,7 @@ class MrzPipeline:
                     # Same block, the other line count: TD1 (3) <-> TD2/TD3 (2).
                     queues[job.image].insert(0, (job.candidate, job.block, 5 - n_split))
                     times.line_retries += 1
-            round_index += 1
+        times.fallbacks += len(fell_back)
         times.images += len(images)
         return best
 

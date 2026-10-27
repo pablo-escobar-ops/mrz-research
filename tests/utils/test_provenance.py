@@ -63,6 +63,9 @@ def test_git_info_and_diff_on_a_scratch_repository(tmp_path: Path) -> None:
     (tmp_path / "f.txt").write_text("two\n")
     assert git_info(tmp_path)["dirty"] is True
     assert "+two" in git_diff(tmp_path)
+    # A directory inside the checkout (e.g. a bundle unpacked there) is not that repository.
+    (tmp_path / "unpacked").mkdir()
+    assert git_info(tmp_path / "unpacked") == {"sha": None, "dirty": None}
 
 
 def test_git_info_outside_a_repository(tmp_path: Path) -> None:

@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
+from mrz.private.cli import ModelsConfig, OnPremConfig, _run_name
 from mrz.private.intake import IntakeConfig, intake, read_samples, summarize, write_samples
 from mrz.private.report import (
     PrivacyLeakError,
@@ -98,6 +99,23 @@ def test_bad_fractions_and_missing_columns(tmp_path: Path) -> None:
     bad.write_text("image_path,doc_id\nx.jpg,1\n", encoding="utf-8")
     with pytest.raises(ValueError, match="mrz_line1"):
         intake(bad, tmp_path, IntakeConfig())
+    (tmp_path / "tiny").mkdir()
+    csv_path, images = make_dataset(tmp_path / "tiny", n_docs=2)  # 70/15/15 of 2: val empty
+    with pytest.raises(ValueError, match="too few documents"):
+        intake(csv_path, images, IntakeConfig())
+
+
+def test_runs_are_named_by_data_selection() -> None:
+    def name(**intake_cfg: float) -> str:
+        cfg = OnPremConfig(
+            dataset_csv=Path("d.csv"),
+            images_root=Path("i"),
+            models=ModelsConfig(ocr=Path("o.pt"), detector=Path("d.pt")),
+            intake=IntakeConfig(**intake_cfg),
+        )
+        return _run_name("ft", cfg)
+
+    assert len({name(), name(finetune_subset=0.5), name(subset_seed=1), name(split_seed=1)}) == 4
 
 
 def test_summary_and_reports_carry_no_identifying_content(tmp_path: Path) -> None:
@@ -124,3 +142,10 @@ def test_leak_scan_catches_lines_numbers_names_ids_and_file_names(
     with pytest.raises(PrivacyLeakError) as err:
         assert_no_leaks(report_dir, csv_path)
     assert leak.upper() not in str(err.value).upper()  # the error never repeats the secret
+
+
+def test_numeric_secrets_match_whole_numbers_only(tmp_path: Path) -> None:
+    (tmp_path / "metrics.json").write_text('{"acc": 0.9615384, "n": 9615}', encoding="utf-8")
+    assert scan_for_leaks(tmp_path, {"9615", "961538"}) == []  # too short / inside a number
+    (tmp_path / "ids.txt").write_text("doc 961538\n", encoding="utf-8")
+    assert [name for name, _ in scan_for_leaks(tmp_path, {"961538"})] == ["ids.txt"]

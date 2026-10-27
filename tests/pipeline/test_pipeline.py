@@ -67,7 +67,8 @@ def test_unparseable_reading_retries_the_other_line_count() -> None:
     assert [b[0] for b in recognizer.batches] == [2, 3]
     assert reading.lines == TD1 and reading.valid and reading.candidate == "quad"
     assert reading.line_count_retry and len(reading.line_quads) == 3
-    assert times.line_retries == 1
+    # A second round that is a line-count retry is not a rotated-box fallback.
+    assert times.line_retries == 1 and times.fallbacks == 0
 
 
 def test_line_count_retry_runs_once_per_block_then_the_fallback() -> None:
@@ -78,7 +79,7 @@ def test_line_count_retry_runs_once_per_block_then_the_fallback() -> None:
     # quad (2 lines) -> quad as 3 lines -> rotated box (2 lines, valid: no retry needed)
     assert [b[0] for b in recognizer.batches] == [2, 3, 2]
     assert reading.candidate == "rotated" and reading.valid and not reading.line_count_retry
-    assert times.line_retries == 1
+    assert times.line_retries == 1 and times.fallbacks == 1  # third round: the rotated box
 
 
 def test_line_count_retry_can_be_disabled() -> None:
