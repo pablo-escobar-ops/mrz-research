@@ -164,6 +164,13 @@ def _counts_panel(ax: "Axes", counts: dict[str, int], title: str) -> None:
     ax.set_title(title, loc="left")
 
 
+def _integer_ticks(axis: Any) -> None:
+    """Whole-number ticks only (counts)."""
+    from matplotlib.ticker import MaxNLocator
+
+    axis.set_major_locator(MaxNLocator(integer=True))
+
+
 def _empty(ax: "Axes", title: str, message: str) -> None:
     ax.set_title(title, loc="left")
     ax.text(
@@ -229,7 +236,7 @@ def plot_data(intake: dict[str, Any], prepare: dict[str, Any] | None = None) -> 
             )
             pad = (max(len(labels), 3) - len(labels)) / 2  # one reason stays bar-sized
             ax.set_ylim(-0.5 - pad, len(labels) - 0.5 + pad)
-            ax.xaxis.get_major_locator().set_params(integer=True)
+            _integer_ticks(ax.xaxis)
             ax.grid(axis="x", color=GRID)
             ax.grid(axis="y", visible=False)
             for i, k in enumerate(labels):
@@ -300,7 +307,7 @@ def _reasons_panel(ax: "Axes", counts: dict[str, int], title: str, empty: str) -
         )
     pad = (max(len(labels), 3) - len(labels)) / 2
     ax.set_ylim(-0.5 - pad, len(labels) - 0.5 + pad)
-    ax.xaxis.get_major_locator().set_params(integer=True)
+    _integer_ticks(ax.xaxis)
     ax.grid(axis="x", color=GRID)
     ax.grid(axis="y", visible=False)
     ax.set_title(title, loc="left")
