@@ -37,13 +37,18 @@ python verify_bundle.py                    # must print "0 problems" (standard l
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 ```
 
-**With internet access** (PyPI):
+**With a package index** (PyPI, or the company's Artifactory / Nexus mirror):
 
 ```bash
+python -m pip install --upgrade pip
 # PyTorch first, matching the machine's CUDA (https://pytorch.org/get-started/locally/), e.g.:
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
-pip install -e ".[train,export,notebook,storage]"   # Jupyter + figures, StorageGRID/MinIO
+pip install --prefer-binary -e ".[train,export,notebook,storage]"   # Jupyter + figures, S3
 ```
+
+`--prefer-binary` matters on internal mirrors: when the newest version of a package exists
+there only as source (`.tar.gz`), pip would otherwise try to compile it (onnx needs CMake and
+a C++ compiler) and fail; with it, pip takes the newest version that has a wheel.
 
 **Offline**: build a wheelhouse on a machine with internet access **and the same OS, Python
 version and CPU architecture**, copy it over, then install from it:
@@ -51,7 +56,7 @@ version and CPU architecture**, copy it over, then install from it:
 ```bash
 # on the connected machine, from the bundle root:
 pip download -d wheelhouse torch torchvision --index-url https://download.pytorch.org/whl/cu124
-pip download -d wheelhouse ".[train,export,notebook,storage]"
+pip download --prefer-binary -d wheelhouse ".[train,export,notebook,storage]"
 # on the company machine:
 pip install --no-index --find-links wheelhouse torch torchvision
 pip install --no-index --find-links wheelhouse -e ".[train,export,notebook,storage]"
@@ -192,6 +197,7 @@ trained on company data: whether they may leave the premises is a company decisi
 | Symptom | Cause / fix |
 |---|---|
 | `verify_bundle.py` reports changed/missing files | re-transfer the zip; do not edit files in the bundle |
+| pip install fails while building `onnx` (or `cmake`, `scikit-build-core`, "Unknown classifier") | the index has that package only as source. Use `pip install --prefer-binary ...`. If the index has no Windows wheel of onnx / onnxruntime for your Python at all (check: `pip download onnx onnxruntime --only-binary=:all: --no-deps -d tmp`), ask for the `cp3XX-win_amd64` wheels to be added, or copy them over and `pip install <file>.whl`. Meanwhile install without `export`: everything runs, and the export step reports itself as skipped |
 | intake: many rows "image file not found" | `image_path` must be relative to `images_root` |
 | intake: "line count/length matches no ICAO layout" | MRZ lines with spaces or missing fillers; one line per column |
 | prepare: few `aligned` images | very hard images, or MRZ text not matching the image; check a few on-prem |

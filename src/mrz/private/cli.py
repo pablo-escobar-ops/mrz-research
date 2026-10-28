@@ -351,7 +351,18 @@ def step_benchmark(cfg: OnPremConfig, lay: Layout) -> None:
 
 
 def step_export(cfg: OnPremConfig, lay: Layout) -> None:
-    """ONNX export of the fine-tuned models + parity on test line crops."""
+    """ONNX export of the fine-tuned models + parity on test line crops.
+
+    Skipped (and reported) without the ``export`` extra: onnx can fail to install from an
+    internal package index that has it only as source (docs/PRIVATE_RUNBOOK.md section 7).
+    """
+    import importlib.util
+
+    missing = [m for m in ("onnx", "onnxruntime") if importlib.util.find_spec(m) is None]
+    if missing:
+        logger.warning("export skipped: %s not installed (pip extra `export`)", missing)
+        write_report(cfg, lay, "export", {"skipped": f"not installed: {', '.join(missing)}"})
+        return
     from mrz.export import onnx as onnx_export
     from mrz.export.parity import recognizer_parity
     from mrz.ocr.crops import read_index, select_crops

@@ -30,7 +30,7 @@ pytest -m "not slow" -q     # quick loop (skips model forward/backward and expor
 
 ## Test suite
 
-333 tests (2026-10-27). Markers (`pyproject.toml`): `slow` (model forward/backward, ONNX
+334 tests (2026-10-28). Markers (`pyproject.toml`): `slow` (model forward/backward, ONNX
 export; 18 tests), `gpu` (needs CUDA; skipped in CI), `data` (needs downloaded datasets;
 skipped when absent).
 
@@ -47,7 +47,7 @@ skipped when absent).
 | `export` | 7 | ONNX export of all three architectures with PyTorch parity, static/dynamic batch, INT8 round trip, CPU batch default, latency helpers |
 | `utils` | 20 | config loading, checkpoints, run directories and provenance (sessions, freeze, dirty patch, input history), git info from any working directory |
 | `test_notebooks.py` | 28 | every notebook: no committed outputs, bootstrap cell verbatim, code parses, no functions/classes defined in notebooks |
-| `private` | 27 | dataset collection (MRZ string → lines, document identity, labels + images over a fake S3: three JSON shapes, defects counted, resume), stable per-document split, `split` column checks; intake (validation reasons, document split, nested subsets, too few documents), localization (annotated / aligned / failed), leak scan (lines, numbers, names, ids, file names; whole numbers only), bundle build + verify + tamper, shipped configs, run names per data selection, notebook-09 figures (every figure renders and saves, breakdown by format / field / change against hand-computed values, verdict wording, TensorBoard curves) |
+| `private` | 28 | export skipped without onnx; dataset collection (MRZ string → lines, document identity, labels + images over a fake S3: three JSON shapes, defects counted, resume), stable per-document split, `split` column checks; intake (validation reasons, document split, nested subsets, too few documents), localization (annotated / aligned / failed), leak scan (lines, numbers, names, ids, file names; whole numbers only), bundle build + verify + tamper, shipped configs, run names per data selection, notebook-09 figures (every figure renders and saves, breakdown by format / field / change against hand-computed values, verdict wording, TensorBoard curves) |
 | `validation` (`data`) | 1 | V6 below, on real MIDV-LAIT frames |
 
 ## Validation log
