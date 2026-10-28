@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 import pytest
 
-from mrz.private.cli import ModelsConfig, OnPremConfig, _run_name
+from mrz.private.cli import Layout, ModelsConfig, OnPremConfig, _run_name, step_export
 from mrz.private.intake import (
     IntakeConfig,
     document_split,
@@ -135,6 +135,25 @@ def test_runs_are_named_by_data_selection() -> None:
     assert len({name(), name(finetune_subset=0.5), name(subset_seed=1), name(split_seed=1)}) == 4
     # resolve_checkpoint takes a name with a suffix for a file path
     assert name(finetune_subset=0.25) == "ft_subset0p25_seeds0-0"
+
+
+def test_export_is_skipped_without_onnx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    real = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda name, *a: None if name == "onnx" else real(name, *a)
+    )
+    cfg = OnPremConfig(
+        dataset_csv=tmp_path / "missing.csv",
+        images_root=tmp_path,
+        workdir=tmp_path / "work",
+        models=ModelsConfig(ocr=Path("o.pt"), detector=Path("d.pt")),
+    )
+    lay = Layout(cfg.workdir)
+    step_export(cfg, lay)  # does not need the models when it skips
+    report = json.loads((lay.report / "export.json").read_text(encoding="utf-8"))
+    assert report == {"skipped": "not installed: onnx"}
 
 
 def test_summary_and_reports_carry_no_identifying_content(tmp_path: Path) -> None:
