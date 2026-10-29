@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="mrz-token" content="__MRZ_SESSION_TOKEN__">
+<title>MRZ Review</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<div class="app" id="app">
+
+  <aside class="sidebar" aria-label="Images">
+    <header class="sidebar-head">
+      <div class="app-title">MRZ Review</div>
+      <div class="progress-card">
+        <div class="ring" id="ring" aria-hidden="true"></div>
+        <div class="progress-text">
+          <div class="progress-main" id="progress-main">Loading…</div>
+          <div class="progress-sub" id="progress-sub"></div>
+        </div>
+      </div>
+      <div class="goal" id="goal" title="The detector is fine-tuned once this many train/val images have reviewed MRZ corners">
+        <div class="goal-label"><span>Detector fine-tune</span><span id="goal-count"></span></div>
+        <div class="bar"><div class="bar-fill" id="goal-fill"></div></div>
+      </div>
+    </header>
+
+    <div class="search">
+      <span class="icon" data-icon="search"></span>
+      <input id="search" type="search" placeholder="Search" spellcheck="false" autocomplete="off" aria-label="Search file names (/)">
+      <kbd class="search-kbd">/</kbd>
+    </div>
+
+    <div class="segmented segmented-small" id="filter" role="tablist" aria-label="Status filter">
+      <button data-value="todo" role="tab">To Do</button>
+      <button data-value="flagged" role="tab">Flagged</button>
+      <button data-value="done" role="tab">Done</button>
+      <button data-value="excluded" role="tab">Excluded</button>
+      <button data-value="all" role="tab">All</button>
+    </div>
+
+    <div class="scope-row">
+      <label class="popup">
+        <select id="scope" aria-label="Show">
+          <option value="all">All splits</option>
+          <option value="trainval">Train + val (detector)</option>
+          <option value="train">Train</option>
+          <option value="val">Val</option>
+          <option value="test">Test</option>
+          <option value="badlabel">Label check digits fail</option>
+        </select>
+        <span class="icon popup-chevron" data-icon="chevrons"></span>
+      </label>
+      <span class="count" id="count"></span>
+    </div>
+
+    <div class="list" id="list" role="listbox" aria-label="Images" tabindex="-1">
+      <div class="list-spacer" id="list-spacer"></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="toolbar" role="toolbar" aria-label="Image tools">
+      <div class="tb-group">
+        <button class="tb-btn" id="prev" data-tip="Previous  K" aria-label="Previous image"><span class="icon" data-icon="chevron-left"></span></button>
+        <button class="tb-btn" id="next" data-tip="Next  J" aria-label="Next image"><span class="icon" data-icon="chevron-right"></span></button>
+      </div>
+      <div class="tb-title">
+        <div class="tb-name" id="name">—</div>
+        <div class="tb-sub" id="sub"></div>
+      </div>
+      <div class="tb-spacer"></div>
+      <span class="badge" id="quad-source" hidden></span>
+      <div class="segmented" id="tool" role="radiogroup" aria-label="Tool">
+        <button data-value="adjust" role="radio" data-tip="Adjust corners  V"><span class="icon" data-icon="cursor"></span></button>
+        <button data-value="draw" role="radio" data-tip="Draw MRZ block  D"><span class="icon" data-icon="pen"></span></button>
+      </div>
+      <div class="tb-group">
+        <button class="tb-btn" id="detect" data-tip="Propose corners  A" aria-label="Propose corners"><span class="icon" data-icon="wand"></span></button>
+        <button class="tb-btn" id="rotate" data-tip="Turn reading direction  R" aria-label="Turn reading direction"><span class="icon" data-icon="rotate"></span></button>
+        <button class="tb-btn" id="toggle-lines" data-tip="Show line boxes  L" aria-label="Show line boxes"><span class="icon" data-icon="lines"></span></button>
+      </div>
+      <div class="tb-group">
+        <button class="tb-btn" id="zoom-out" data-tip="Zoom out  −" aria-label="Zoom out"><span class="icon" data-icon="minus"></span></button>
+        <button class="tb-btn tb-zoom" id="zoom-fit" data-tip="Fit  0" aria-label="Fit to window"><span id="zoom-label">100%</span></button>
+        <button class="tb-btn" id="zoom-in" data-tip="Zoom in  +" aria-label="Zoom in"><span class="icon" data-icon="plus"></span></button>
+      </div>
+      <button class="tb-btn" id="help-btn" data-tip="Keyboard shortcuts  ?" aria-label="Keyboard shortcuts"><span class="icon" data-icon="keyboard"></span></button>
+    </div>
+
+    <div class="stage" id="stage">
+      <canvas id="canvas"></canvas>
+      <canvas class="loupe" id="loupe" width="168" height="168" hidden></canvas>
+      <div class="stage-hint" id="stage-hint"></div>
+      <div class="spinner" id="spinner" hidden></div>
+      <div class="empty" id="empty" hidden>
+        <span class="icon icon-xl" data-icon="check-circle"></span>
+        <div class="empty-title">Nothing to review</div>
+        <div class="empty-sub">No image matches this filter.</div>
+      </div>
+    </div>
+
+    <section class="lines-panel" id="lines-panel" aria-label="MRZ lines">
+      <div class="lines-head">
+        <div class="section-title">MRZ lines</div>
+        <div class="lines-head-tools">
+          <span class="mode" id="mode" data-tip="Insert key toggles typing mode">Overwrite</span>
+          <button class="btn btn-small" id="use-all" data-tip="Use the model's reading for every line  U">Use model reading</button>
+          <button class="btn btn-small" id="revert" data-tip="Back to the label text">Revert to label</button>
+        </div>
+      </div>
+      <div class="lines-empty" id="lines-empty">Place the four corners of the MRZ block to see its line crops.</div>
+      <div id="lines"></div>
+    </section>
+  </main>
+
+  <aside class="inspector" aria-label="Review">
+    <div class="inspector-scroll">
+      <section class="card">
+        <div class="status-row">
+          <span class="pill" id="status-pill">To Do</span>
+          <span class="muted small" id="status-time"></span>
+        </div>
+        <div class="validity" id="validity"></div>
+      </section>
+
+      <section class="card">
+        <div class="section-title">Layout</div>
+        <div class="segmented segmented-full" id="layout" role="radiogroup" aria-label="MRZ layout">
+          <button data-value="TD3" role="radio" data-tip="Passport, 2 × 44  T">TD3</button>
+          <button data-value="TD2" role="radio" data-tip="2 × 36  T">TD2</button>
+          <button data-value="TD1" role="radio" data-tip="ID card, 3 × 30  T">TD1</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="section-title">Check digits</div>
+        <ul class="checks" id="checks"></ul>
+      </section>
+
+      <section class="card">
+        <div class="section-title">Fields</div>
+        <dl class="fields" id="fields"></dl>
+      </section>
+
+      <section class="card">
+        <div class="section-title">Capture</div>
+        <label class="popup popup-full">
+          <select id="capture" aria-label="Capture">
+            <option value="photo">Photo</option>
+            <option value="scan_upright">Scan</option>
+            <option value="scan_rotated">Scan, rotated</option>
+            <option value="frame">Video frame</option>
+          </select>
+          <span class="icon popup-chevron" data-icon="chevrons"></span>
+        </label>
+      </section>
+
+      <section class="card">
+        <div class="section-title">Document</div>
+        <div class="doc-row"><span class="muted">Split</span><span class="split-tag" id="split"></span></div>
+        <div class="doc-row"><span class="muted">Photos</span><span id="photos"></span></div>
+        <div class="siblings" id="siblings"></div>
+        <div class="doc-row"><span class="muted">Models</span><span id="models"></span></div>
+      </section>
+    </div>
+
+    <footer class="actions">
+      <div class="actions-row">
+        <button class="btn" id="flag" data-tip="Flag for later  F"><span class="icon" data-icon="flag"></span>Flag</button>
+        <button class="btn btn-destructive-text" id="exclude" data-tip="Exclude from the dataset  X"><span class="icon" data-icon="slash"></span>Exclude</button>
+      </div>
+      <button class="btn btn-primary btn-large" id="save" data-tip="Save as reviewed and go to the next image  ↵">
+        Save &amp; Next <kbd class="kbd-on-primary">↵</kbd>
+      </button>
+      <button class="btn-link" id="reset" hidden>Remove review</button>
+    </footer>
+  </aside>
+</div>
+
+<div class="menu" id="exclude-menu" role="menu" hidden>
+  <div class="menu-title">Exclude this image because…</div>
+  <button role="menuitem" data-reason="no_mrz"><span>No MRZ in the image</span><kbd>1</kbd></button>
+  <button role="menuitem" data-reason="unreadable"><span>MRZ unreadable</span><kbd>2</kbd></button>
+  <button role="menuitem" data-reason="wrong_document"><span>Label is for another document</span><kbd>3</kbd></button>
+  <button role="menuitem" data-reason="other"><span>Other reason</span><kbd>4</kbd></button>
+</div>
+
+<div class="sheet-backdrop" id="alert" hidden>
+  <div class="alert" role="alertdialog" aria-modal="true" aria-labelledby="alert-title">
+    <span class="icon icon-alert" data-icon="warning"></span>
+    <div class="alert-title" id="alert-title"></div>
+    <div class="alert-text" id="alert-text"></div>
+    <div class="alert-buttons" id="alert-buttons"></div>
+  </div>
+</div>
+
+<div class="sheet-backdrop" id="help" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="help-title">
+    <div class="sheet-head">
+      <div class="sheet-title" id="help-title">Keyboard Shortcuts</div>
+      <button class="btn btn-small" id="help-close">Done</button>
+    </div>
+    <div class="shortcuts" id="shortcuts"></div>
+  </div>
+</div>
+
+<div class="tooltip" id="tooltip" hidden></div>
+<div class="hud" id="hud" hidden><span class="icon" data-icon="check"></span><span id="hud-text">Saved</span></div>
+</body>
+</html>

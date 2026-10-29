@@ -6,6 +6,8 @@ Steps (``all`` runs them in order; each is idempotent or resumable):
 ``verify``         check the bundle's files against ``BUNDLE_MANIFEST.json`` (sha256)
 ``collect``        download labels (StorageGRID) and images (MinIO), write the dataset CSV;
                    needs credentials, so it is not part of ``all``
+``annotate``       review tool in the browser (local only): MRZ corners and verified MRZ text
+                   per image, saved to ``annotations`` and applied by ``intake``; not in ``all``
 ``env``            environment report (Python, packages, GPU, CPU, disk)
 ``intake``         validate the company CSV, split by document, take the fine-tuning subset
 ``prepare``        localize MRZ lines, build line-crop (and detector) caches
@@ -31,6 +33,7 @@ from typing import Any
 
 from pydantic import Field
 
+from mrz.private.annotator import AnnotateConfig
 from mrz.private.benchmark import PrivateBenchmarkConfig
 from mrz.private.collect import CollectConfig
 from mrz.private.intake import IntakeConfig
@@ -54,6 +57,7 @@ class OnPremConfig(StrictModel):
 
     dataset_csv: Path
     images_root: Path
+    annotations: Path = Path("private_data/annotations.jsonl")  # reviews (annotate step)
     workdir: Path = Path("work")
     models: ModelsConfig
     fonts_dir: Path = Path("fonts")
@@ -67,6 +71,7 @@ class OnPremConfig(StrictModel):
     localize: LocalizeConfig = Field(default_factory=LocalizeConfig)
     benchmark: PrivateBenchmarkConfig = Field(default_factory=PrivateBenchmarkConfig)
     collect: CollectConfig = Field(default_factory=CollectConfig)
+    annotate: AnnotateConfig = Field(default_factory=AnnotateConfig)
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,11 +185,32 @@ def collect_dataset(
     return report
 
 
+def step_annotate(cfg: OnPremConfig, lay: Layout) -> None:
+    """Serve the review tool on this machine until Ctrl+C (``mrz.private.annotator``)."""
+    from mrz.pipeline.bench import BenchmarkConfig
+    from mrz.private.annotations import AnnotationStore
+    from mrz.private.annotator import Annotator, serve
+    from mrz.private.intake import read_rows
+
+    app = Annotator(
+        read_rows(cfg.dataset_csv),
+        cfg.images_root,
+        AnnotationStore(cfg.annotations),
+        cfg.intake,
+        load_config(cfg.pipeline_config, BenchmarkConfig).pipeline,
+        cfg.annotate,
+        cfg.detector_finetune_min_images,
+    )
+    if cfg.annotate.models:
+        app.load_models(lambda: _pipeline(cfg, cfg.models.detector, cfg.models.ocr))
+    serve(app, cfg.annotate)
+
+
 def step_intake(cfg: OnPremConfig, lay: Layout) -> None:
     """Validate the CSV, split by document, write the on-prem sample list."""
     from mrz.private.intake import intake, write_samples
 
-    result = intake(cfg.dataset_csv, cfg.images_root, cfg.intake)
+    result = intake(cfg.dataset_csv, cfg.images_root, cfg.intake, cfg.annotations)
     write_samples(result.samples, lay.samples)
     write_report(cfg, lay, "intake", result.report)
 
@@ -413,6 +439,7 @@ def step_scan(cfg: OnPremConfig, lay: Layout) -> None:
 STEPS: dict[str, Callable[[OnPremConfig, Layout], None]] = {
     "verify": step_verify,
     "collect": step_collect,
+    "annotate": step_annotate,
     "env": step_env,
     "intake": step_intake,
     "prepare": step_prepare,

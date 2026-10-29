@@ -217,6 +217,10 @@ U-Net 69.5 / 81.3 full-MRZ (per-image means).
       label JSON from StorageGRID (`analytics/extractions/staging/d=YYYY-MM-DD/`), parsed to
       the CSV (one-string MRZ cut into lines, document id from the MRZ), images from MinIO,
       and a per-document split from a seeded hash, stable as days are added (TESTING V19).
+- [x] Review tool (`mrz.private.annotator`, `annotate` step): local, offline browser app to
+      place MRZ corners and verify/correct the MRZ text per image against the pipeline's own
+      line crops and the baseline's reading; reviews in `private_data/annotations.jsonl`,
+      applied by `intake` (DEVIATIONS #32, TESTING V20).
 - [ ] Build the bundle with notebook 08, transfer it, run it on the company machine; record the
       returned `report/` in `docs/RESULTS.md`.
 - Improvements: checksum-aware post-processing, curved-document rectification, TD2 coverage.

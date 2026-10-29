@@ -120,6 +120,40 @@ Notes:
   never by content). Fix and re-run until the counts look right.
 - Paths are configurable in `configs/private/onprem.yaml` (`dataset_csv`, `images_root`).
 
+### 3c. Review the images (optional, recommended)
+
+The label server gives the MRZ *text*; it does not say where the lines are, and it is
+sometimes wrong. The review tool shows every image of the CSV in the browser, on this machine
+only, so you can place the MRZ corners and check the text line by line:
+
+```bash
+python -m mrz.private annotate             # opens http://127.0.0.1:8765/ ; Ctrl+C to stop
+```
+
+- It loads nothing from the network and serves the loopback interface only (`annotate.host`
+  cannot be anything else). Reviews are saved on every confirmation to
+  `private_data/annotations.jsonl` (`annotations` in the config): on-prem data, never transfer
+  it. The CSV is never edited; `intake` applies the reviews (`report/intake.json → review`
+  counts them), so re-running `collect` keeps them.
+- With the baseline models (`annotate.models: true`, the default) the corners are proposed for
+  you (the detector candidate read closest to the label, as in `prepare`) and every line shows
+  the model's reading under the label, character by character, with differences highlighted.
+  Without PyTorch the tool still works; you draw the corners yourself.
+- The line crops are cut exactly as `prepare` will cut them from your corners (same line
+  splitter, same OCR window), and each text field is spaced to the characters of its crop.
+- For each image: check the corners (the thick edge with the arrow is the top of the first
+  line, in reading direction; `R` turns it), compare the text with the crop, fix it, then
+  `↵` (Save & Next). `F` flags an image for later; `X` excludes it (no MRZ, unreadable, label
+  of another document). Excluded images are left out of every split. Press `?` for all
+  keyboard shortcuts.
+- The sidebar shows how many train/val images have corners: the detector is fine-tuned once
+  `detector_finetune_min_images` (200) are reached. Corners on test images make the crop-level
+  benchmark cover hard images too.
+- Correcting a document number or birth date changes the document identity that `collect`
+  derived from the MRZ; intake then gives the image the corrected document's id and split.
+  Review all photos of a document alike (the inspector lists them), or one photo of a
+  passport may end up in another split than its siblings.
+
 ## 4. Choose the settings
 
 In `configs/private/onprem.yaml`:
