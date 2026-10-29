@@ -203,4 +203,4 @@ trained on company data: whether they may leave the premises is a company decisi
 | prepare: few `aligned` images | very hard images, or MRZ text not matching the image; check a few on-prem |
 | finetune-ocr: CUDA out of memory | `ocr_finetune_overrides: {batch_size: 32}` (or 16) |
 | finetune-ocr on CPU too slow | `finetune_subset: 0.25` and `ocr_finetune_overrides: {max_steps: 1000}` |
-| scan fails | a report file contains identifying text: do not transfer; report the file name |
+| scan fails (`PrivacyLeakError`) | a report file contains text from the company CSV. The error names the file, the kind (MRZ line, document number, name, document id, image file name / id) and the line, never the value. Do not transfer that file; look at that line on-prem. Names match whole words only, so a name inside an ordinary word ("ABEL" in "labels") is not a hit |

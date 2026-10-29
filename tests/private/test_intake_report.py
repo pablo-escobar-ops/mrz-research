@@ -176,7 +176,7 @@ def test_leak_scan_catches_lines_numbers_names_ids_and_file_names(
     write_json(report_dir, "ok", {"line_accuracy": 0.9})
     (report_dir / "bad.json").write_text(json.dumps({"example": f"x {leak} y"}), encoding="utf-8")
     hits = scan_for_leaks(report_dir, secrets_from_csv(csv_path))
-    assert [name for name, _ in hits] == ["bad.json"]
+    assert {name for name, _ in hits} == {"bad.json"}
     with pytest.raises(PrivacyLeakError) as err:
         assert_no_leaks(report_dir, csv_path)
     assert leak.upper() not in str(err.value).upper()  # the error never repeats the secret
@@ -187,3 +187,29 @@ def test_numeric_secrets_match_whole_numbers_only(tmp_path: Path) -> None:
     assert scan_for_leaks(tmp_path, {"9615", "961538"}) == []  # too short / inside a number
     (tmp_path / "ids.txt").write_text("doc 961538\n", encoding="utf-8")
     assert [name for name, _ in scan_for_leaks(tmp_path, {"961538"})] == ["ids.txt"]
+
+
+def test_names_match_whole_words_and_hits_say_what_and_where(tmp_path: Path) -> None:
+    # Real names inside ordinary report words: "labels", "labelled", "bucket", "train".
+    names = {"ABEL": "a name", "BELL": "a name", "BUCK": "a name", "RAIN": "a name"}
+    (tmp_path / "collect.json").write_text(
+        json.dumps(
+            {
+                "labels": 3,
+                "labelled": 3,
+                "failed": {"not found in the bucket": 1},
+                "split": {"train": 2},
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    assert scan_for_leaks(tmp_path, names) == []
+    # The same names as words, or between MRZ fillers, are found, with kind and line.
+    (tmp_path / "leak.md").write_text("ok\nholder: ABEL\nP<UTOBUCK<<X\n", encoding="utf-8")
+    assert scan_for_leaks(tmp_path, names) == [("leak.md", "a name on line 2")]
+    # A document number followed by its check digit is still found.
+    (tmp_path / "leak.md").write_text("doc L898902C36\n", encoding="utf-8")
+    assert scan_for_leaks(tmp_path, {"L898902C3": "a document number"}) == [
+        ("leak.md", "a document number on line 1")
+    ]
