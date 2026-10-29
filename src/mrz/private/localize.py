@@ -147,19 +147,19 @@ def localize_sample(
         reason = "detected block could not be split into lines"
         return Localized(to_record(sample, None, []), "failed", None, reason, _tuple(blocks[0][1]))
     cer, best = min(scored, key=lambda s: s[0])
-    block = None if best.block is None else _tuple(best.block)
+    found = None if best.block is None else _tuple(best.block)
     lines = tuple(_tuple(q) for q in best.line_quads)
     if cer > config.max_align_cer or best.block is None:
         reason = f"best reading too far from the label (CER > {config.max_align_cer:g})"
         return Localized(
-            to_record(sample, None, []), "failed", cer, reason, block, lines, tuple(best.lines)
+            to_record(sample, None, []), "failed", cer, reason, found, lines, tuple(best.lines)
         )
     return Localized(
         to_record(sample, best.block, best.line_quads),
         "aligned",
         cer,
         None,
-        block,
+        found,
         lines,
         tuple(best.lines),
     )
