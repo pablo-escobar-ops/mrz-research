@@ -12,6 +12,9 @@ htmlcov/
 # Data and artefacts: never committed (see CLAUDE.md, data handling rules)
 /data/
 /runs/
+# On-prem workflow outputs and company data (docs/PRIVATE_RUNBOOK.md)
+/work/
+/private_data/
 *.pt
 *.pth
 *.ckpt
