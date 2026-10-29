@@ -18,6 +18,7 @@ images are under-represented in the crop sets; the end-to-end test is not affect
 report states the shares (NOT IN PAPER; DEVIATIONS #31).
 """
 
+import json
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -59,6 +60,11 @@ class Localized:
     record: ManifestRecord
     localization: Localization
     align_cer: float | None  # CER of the chosen baseline reading (aligned only)
+    # What was found, also for failures (on-prem viewing, notebook 09 section 5):
+    reason: str | None = None  # why it failed, content-free (aggregated in the report)
+    block: QuadT | None = None  # the MRZ block used, or the best rejected candidate
+    line_quads: tuple[QuadT, ...] = ()
+    reading: tuple[str, ...] = ()  # the baseline's reading of that block (MRZ text)
 
 
 def _tuple(quad: Quad) -> QuadT:
@@ -119,8 +125,12 @@ def localize_sample(
         try:
             split = split_lines(image, block, pipeline.config.split.params(), n_lines=n)
         except ValueError:
-            return Localized(to_record(sample, None, []), "failed", None)
-        return Localized(to_record(sample, block, split.quads), "annotated", None)
+            reason = "annotated corners: lines could not be split"
+            return Localized(to_record(sample, None, []), "failed", None, reason, _tuple(block))
+        lines = tuple(_tuple(q) for q in split.quads)
+        return Localized(
+            to_record(sample, block, split.quads), "annotated", None, None, _tuple(block), lines
+        )
 
     found = pipeline.detect([image])[0]
     blocks: list[tuple[Candidate, Quad]] = []
@@ -130,15 +140,29 @@ def localize_sample(
             if config.try_rotate_180:
                 blocks.append((f"{kind}_180", rotate_180(quad)))  # type: ignore[arg-type]
     if not blocks:
-        return Localized(to_record(sample, None, []), "failed", None)
+        return Localized(to_record(sample, None, []), "failed", None, "no MRZ detected")
     readings = [r for r in pipeline.read_blocks(image, blocks, n) if r.failure is None]
     scored = [(document_counts(list(r.lines), list(sample.texts)).cer, r) for r in readings]
     if not scored:
-        return Localized(to_record(sample, None, []), "failed", None)
+        reason = "detected block could not be split into lines"
+        return Localized(to_record(sample, None, []), "failed", None, reason, _tuple(blocks[0][1]))
     cer, best = min(scored, key=lambda s: s[0])
+    block = None if best.block is None else _tuple(best.block)
+    lines = tuple(_tuple(q) for q in best.line_quads)
     if cer > config.max_align_cer or best.block is None:
-        return Localized(to_record(sample, None, []), "failed", cer)
-    return Localized(to_record(sample, best.block, best.line_quads), "aligned", cer)
+        reason = f"best reading too far from the label (CER > {config.max_align_cer:g})"
+        return Localized(
+            to_record(sample, None, []), "failed", cer, reason, block, lines, tuple(best.lines)
+        )
+    return Localized(
+        to_record(sample, best.block, best.line_quads),
+        "aligned",
+        cer,
+        None,
+        block,
+        lines,
+        tuple(best.lines),
+    )
 
 
 def localize(
@@ -162,9 +186,11 @@ def localization_report(items: Sequence[Localized]) -> dict[str, Any]:
     for item in items:
         by_split.setdefault(item.record.split, Counter())[item.localization] += 1
     cers = [i.align_cer for i in items if i.localization == "aligned" and i.align_cer is not None]
+    reasons = Counter(i.reason for i in items if i.reason is not None)
     return {
         "images": len(items),
         "by_split": {k: dict(v) for k, v in sorted(by_split.items())},
+        "failed_by_reason": dict(reasons.most_common()),
         "aligned_cer_median": float(np.median(cers)) if cers else None,
         "aligned_cer_p90": float(np.percentile(cers, 90)) if cers else None,
     }
@@ -178,3 +204,28 @@ def crop_records(items: Sequence[Localized]) -> list[ManifestRecord]:
 def detector_records(items: Sequence[Localized]) -> list[ManifestRecord]:
     """Records with annotated MRZ corners: the only valid detector training targets."""
     return [i.record for i in items if i.localization == "annotated"]
+
+
+def write_localization(items: Sequence[Localized], path: Path) -> None:
+    """Per-image localization for the notebook's example gallery (MRZ text: on-prem only)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as fh:
+        for item in items:
+            row = {
+                "image_path": item.record.image_path,
+                "split": item.record.split,
+                "localization": item.localization,
+                "align_cer": item.align_cer,
+                "reason": item.reason,
+                "block": item.block,
+                "line_quads": item.line_quads,
+                "texts": [line.text for line in item.record.lines],
+                "reading": item.reading,
+            }
+            fh.write(json.dumps(row) + "\n")
+
+
+def read_localization(path: Path) -> list[dict[str, Any]]:
+    """Rows written by ``write_localization``."""
+    with path.open(encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]

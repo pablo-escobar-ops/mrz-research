@@ -17,6 +17,8 @@ from mrz.private.localize import (
     detector_records,
     localization_report,
     localize_sample,
+    read_localization,
+    write_localization,
 )
 from mrz.utils.config import load_config
 from mrz.utils.provenance import git_info
@@ -74,7 +76,37 @@ def test_unalignable_sample_fails_but_keeps_its_text() -> None:
     assert out.record.texts == list(VALID) and not out.record.flags.any_line_cut
     report = localization_report([out])
     assert report["by_split"] == {"train": {"failed": 1}}
+    assert report["failed_by_reason"] == {"best reading too far from the label (CER > 0.25)": 1}
     assert crop_records([out]) == [] and detector_records([out]) == []
+    # The rejected candidate and what the baseline read there are kept for the gallery.
+    assert out.block is not None and len(out.line_quads) == 2 and out.reading == GARBAGE
+
+
+def test_localization_rows_feed_the_example_gallery(tmp_path: Path) -> None:
+    import cv2
+
+    p, _ = pipeline([*GARBAGE, *GARBAGE, *VALID, *GARBAGE])
+    aligned = localize_sample(sample(), page(), p, LocalizeConfig())
+    annotated = localize_sample(sample(quad=True), page(), p, LocalizeConfig())
+    assert aligned.reading == VALID and annotated.block is not None and not annotated.reading
+    failed, _ = pipeline([*GARBAGE] * 4)
+    items = [aligned, annotated, localize_sample(sample(), page(), failed, LocalizeConfig())]
+    write_localization(items, tmp_path / "loc.jsonl")
+    rows = read_localization(tmp_path / "loc.jsonl")
+    assert [r["localization"] for r in rows] == ["aligned", "annotated", "failed"]
+    assert rows[0]["texts"] == list(VALID) and rows[2]["reason"].startswith("best reading")
+
+    pytest.importorskip("matplotlib")
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from mrz.private import plots
+
+    cv2.imwrite(str(tmp_path / "a.jpg"), cv2.cvtColor(page(), cv2.COLOR_RGB2BGR))
+    for outcome, panels in (("success", 2), ("failed", 1)):
+        fig = plots.localization_gallery(rows, tmp_path, outcome, n=5)
+        assert len(fig.axes) == 3 * panels  # image, zoom, text per example
+    assert plots.localization_gallery(rows[:1], tmp_path, "failed") is not None  # none: empty
 
 
 def test_shipped_private_configs_validate() -> None:

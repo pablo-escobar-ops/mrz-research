@@ -96,6 +96,11 @@ class Layout:
         return self.onprem / "manifests" / "private.jsonl"
 
     @property
+    def localization(self) -> Path:
+        """Per-image localization details (blocks, baseline readings) for the gallery."""
+        return self.onprem / "localization.jsonl"
+
+    @property
     def crops_root(self) -> Path:
         """Line-crop caches."""
         return self.onprem / "crops"
@@ -206,13 +211,19 @@ def step_prepare(cfg: OnPremConfig, lay: Layout) -> None:
     from mrz.detect.cache import build_det_cache
     from mrz.ocr.crops import build_crop_cache
     from mrz.private.intake import read_samples
-    from mrz.private.localize import crop_records, detector_records, localize
+    from mrz.private.localize import (
+        crop_records,
+        detector_records,
+        localize,
+        write_localization,
+    )
     from mrz.utils.provenance import write_sidecar
 
     samples = [s for s in read_samples(lay.samples) if s.split != "unassigned"]
     with _pipeline(cfg, cfg.models.detector, cfg.models.ocr) as pipeline:
         items, report = localize(samples, cfg.images_root, pipeline, cfg.localize)
     write_manifest([i.record for i in items], lay.manifest)
+    write_localization(items, lay.localization)
     write_sidecar(lay.manifest, {"records": len(items)})
     crops = build_crop_cache(crop_records(items), cfg.images_root, lay.crops_root / "private")
     report["line_crops"] = len(crops)
