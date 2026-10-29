@@ -9,7 +9,7 @@ numbers, name tokens, raw document ids and image file names. A hit raises ``Priv
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -44,43 +44,64 @@ def write_text(report_dir: Path, name: str, text: str) -> Path:
     return path
 
 
-def secrets_from_csv(csv_path: Path) -> set[str]:
-    """Identifying strings of the company dataset (kept in memory only)."""
-    secrets: set[str] = set()
+def secrets_from_csv(csv_path: Path) -> dict[str, str]:
+    """Identifying strings of the company dataset -> their kind (kept in memory only)."""
+    secrets: dict[str, str] = {}
+
+    def add(value: str, kind: str) -> None:
+        if len(value) >= _MIN_TOKEN:
+            secrets.setdefault(value.upper(), kind)
+
     for row in read_rows(csv_path):
         lines = [
             (row.get(k) or "").strip().upper()
             for k in ("mrz_line1", "mrz_line2", "mrz_line3")
             if (row.get(k) or "").strip()
         ]
-        secrets.update(line for line in lines if len(line) >= _MIN_TOKEN)
-        doc_id = (row.get("doc_id") or "").strip()
-        if len(doc_id) >= _MIN_TOKEN:
-            secrets.add(doc_id)
-        name = Path((row.get("image_path") or "").strip()).stem
-        if len(name) >= _MIN_TOKEN:
-            secrets.add(name)
+        for line in lines:
+            add(line, "an MRZ line")
+        add((row.get("doc_id") or "").strip(), "a document id")
+        add(Path((row.get("image_path") or "").strip()).stem, "an image file name")
+        add((row.get("image_id") or "").strip(), "an image id")
         try:
             record = parse_mrz(lines)
         except (MrzError, ValueError, IndexError):
             continue
-        number = record.document_number.strip(FILLER)
-        if len(number) >= _MIN_TOKEN:
-            secrets.add(number)
+        add(record.document_number.strip(FILLER), "a document number")
         for token in re.split(r"[\s<]+", f"{record.surname} {record.given_names}"):
-            if len(token) >= _MIN_TOKEN:
-                secrets.add(token)
+            add(token, "a name")
     return secrets
 
 
-def scan_for_leaks(report_dir: Path, secrets: Iterable[str]) -> list[tuple[str, str]]:
-    """``(file, kind)`` of every report file containing a secret (case-insensitive).
+def _pattern(secret: str) -> re.Pattern[str]:
+    """How a secret is searched for in upper-cased report text.
 
-    The secret itself is never returned or logged.
+    * digits only: a whole number (a 6-digit id must not match inside "0.961538");
+    * letters only (names): a whole word, so a name such as ABEL is found as "ABEL" or in
+      "ERIKSSON<<ABEL" but not inside the report word "LABELS";
+    * anything else (MRZ lines, document numbers, ids): anywhere, also when followed by more
+      characters (a document number with its check digit).
     """
+    escaped = re.escape(secret)
+    if secret.isdigit():
+        return re.compile(rf"(?<!\d){escaped}(?!\d)")
+    if secret.isalpha():
+        return re.compile(rf"(?<![A-Z]){escaped}(?![A-Z])")
+    return re.compile(escaped)
+
+
+def scan_for_leaks(
+    report_dir: Path, secrets: Mapping[str, str] | Iterable[str]
+) -> list[tuple[str, str]]:
+    """``(file, what was found)`` for every report file containing a secret (case-insensitive).
+
+    ``what`` names the kind of secret and the line (``"a name on line 12"``), never the
+    secret itself, so a hit can be checked without the report or the log exposing it.
+    """
+    kinds = secrets if isinstance(secrets, Mapping) else dict.fromkeys(secrets, "identifying text")
     needles = [
-        re.compile(rf"(?<!\d){re.escape(s)}(?!\d)") if s.isdigit() else re.compile(re.escape(s))
-        for s in {s.upper() for s in secrets if s}
+        (_pattern(s), kind)
+        for s, kind in {k.upper(): v for k, v in kinds.items() if k}.items()
         if not s.isdigit() or len(s) >= _MIN_NUMERIC
     ]
     hits: list[tuple[str, str]] = []
@@ -90,8 +111,12 @@ def scan_for_leaks(report_dir: Path, secrets: Iterable[str]) -> list[tuple[str, 
         except OSError:
             hits.append((path.name, "unreadable"))
             continue
-        if any(needle.search(text) for needle in needles):
-            hits.append((path.name, "identifying content from the company dataset"))
+        found: dict[str, int] = {}  # kind -> first line
+        for needle, kind in needles:
+            match = needle.search(text)
+            if match and kind not in found:
+                found[kind] = text.count("\n", 0, match.start()) + 1
+        hits += [(path.name, f"{kind} on line {line}") for kind, line in sorted(found.items())]
     return hits
 
 
@@ -106,8 +131,9 @@ def assert_no_leaks(report_dir: Path, csv_path: Path) -> int:
     """
     hits = scan_for_leaks(report_dir, secrets_from_csv(csv_path))
     if hits:
-        files = sorted({name for name, _ in hits})
+        found = "; ".join(f"{name}: {what}" for name, what in hits)
         raise PrivacyLeakError(
-            f"report files contain identifying content: {files}; do not transfer"
+            f"report files contain identifying content from the company CSV ({found}); "
+            "do not transfer"
         )
     return sum(1 for p in report_dir.rglob("*") if p.is_file())
