@@ -10,6 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from mrz.core.formats import MrzFormat
+from mrz.geometry.block import BlockCandidates
 from mrz.pipeline.config import PipelineConfig
 from mrz.pipeline.pipeline import MrzPipeline
 from mrz.private.annotations import AnnotationStore
@@ -112,6 +113,14 @@ def test_preview_splits_the_block_like_the_pipeline(app: Annotator) -> None:
         app.preview(0, QUAD, 4)
 
 
+def test_preview_refuses_a_sliver_block(app: Annotator) -> None:
+    # 780 x 1 px: lines 390 times wider than tall, crops past the JPEG limit of 65500 px.
+    sliver = [[40.0, 60.0], [820.0, 60.0], [820.0, 61.0], [40.0, 61.0]]
+    with pytest.raises(ValueError, match="too thin"):
+        app.preview(0, sliver, 2)
+    assert app.preview(0, QUAD, 2)["lines"]  # a real block still works
+
+
 def test_preview_reads_lines_with_the_recognizer(app: Annotator) -> None:
     recognizer = with_models(app, list(VALID))
     out = app.preview(0, QUAD, 2)
@@ -129,6 +138,17 @@ def test_suggest_keeps_the_candidate_read_closest_to_the_label(app: Annotator) -
     assert out["candidate"] == "rotated" and out["cer"] == 0.0
     np.testing.assert_allclose(np.asarray(out["quad"]), BLOCK, atol=5.0)
     assert app.suggest(0) is out  # cached
+
+
+def test_suggest_skips_slivers_instead_of_cropping_them(app: Annotator) -> None:
+    recognizer = with_models(app, [*VALID] * 4)
+    sliver = np.array([[40.0, 60.0], [820.0, 60.0], [820.0, 61.5], [40.0, 61.5]])
+    app.pipeline.detect = lambda images: [  # type: ignore[method-assign]
+        BlockCandidates(sliver, sliver, 0, None)
+    ]
+    out = app.suggest(0)
+    assert out["quad"] is None and "no MRZ" in out["reason"]
+    assert recognizer.batches == []  # nothing was cropped or read
 
 
 def test_save_validates_and_counts_detector_progress(app: Annotator) -> None:

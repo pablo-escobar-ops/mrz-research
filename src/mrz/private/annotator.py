@@ -49,7 +49,7 @@ from mrz.eval.text_metrics import document_counts
 from mrz.geometry.block import rotate_180
 from mrz.geometry.lines import split_lines
 from mrz.geometry.quads import Quad, as_quad
-from mrz.geometry.rectify import rectify
+from mrz.geometry.rectify import quad_size, rectify
 from mrz.ocr.codec import CtcCodec
 from mrz.ocr.preprocess import DEFAULT_SPEC, to_input
 from mrz.pipeline.config import PipelineConfig
@@ -65,6 +65,9 @@ STATIC = Path(__file__).with_name("annotator_ui")
 STATIC_FILES = {"app.js": "text/javascript", "app.css": "text/css"}
 TOKEN_PLACEHOLDER = "__MRZ_SESSION_TOKEN__"
 MAX_BODY = 1 << 20
+# A line of any MRZ is about 20-30 times wider than tall. Beyond this a block is a degenerate
+# proposal or drawing, and its line crops would be too wide to show (JPEG: 65500 px) or to hold.
+MAX_LINE_ASPECT = 80.0
 CAPTURES = ("photo", "scan_upright", "scan_rotated", "frame")  # the values intake accepts
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -229,6 +232,12 @@ def _label_ok(lines: Sequence[str]) -> bool:
 
 def _quad_json(quad: Quad) -> list[list[float]]:
     return [[round(float(x), 2), round(float(y), 2)] for x, y in as_quad(quad)]
+
+
+def _elongated(quad: Quad | Sequence[Sequence[float]], n_lines: int) -> bool:
+    """Whether the lines of the block, split into ``n_lines``, exceed ``MAX_LINE_ASPECT``."""
+    width, height = quad_size(as_quad(quad))
+    return height < 1.0 or width / height / n_lines > MAX_LINE_ASPECT
 
 
 def _jpeg(rgb: npt.NDArray[np.uint8], quality: int) -> bytes:
@@ -435,6 +444,8 @@ class Annotator:
         """
         if not 1 <= n_lines <= 3:
             raise ValueError("an MRZ has 1 to 3 lines")
+        if _elongated(quad, n_lines):
+            raise ValueError("the block is too thin for an MRZ: its lines are far too wide")
         image = self.image_rgb(index)
         cfg = self.pipeline_config
         split = split_lines(image, as_quad(quad), cfg.split.params(), n_lines)
@@ -494,7 +505,7 @@ class Annotator:
             found = pipeline.detect([image])[0]
             blocks: list[tuple[Any, Quad]] = []
             for kind, block in (("quad", found.quad), ("rotated", found.rotated)):
-                if block is not None:
+                if block is not None and not _elongated(block, n_lines):
                     blocks += [(kind, block), (f"{kind}_180", rotate_180(block))]
             readings = [
                 r
