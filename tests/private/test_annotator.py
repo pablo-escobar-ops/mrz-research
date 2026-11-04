@@ -151,6 +151,31 @@ def test_suggest_skips_slivers_instead_of_cropping_them(app: Annotator) -> None:
     assert recognizer.batches == []  # nothing was cropped or read
 
 
+class ThreadSpy(ScriptedRecognizer):
+    """Remembers the threads that call the recognizer."""
+
+    def __init__(self, texts: list[str]) -> None:
+        super().__init__(texts)
+        self.threads: set[int] = set()
+
+    def __call__(self, lines: np.ndarray) -> np.ndarray:
+        self.threads.add(threading.get_ident())
+        return super().__call__(lines)
+
+
+def test_model_calls_run_on_one_long_lived_thread(app: Annotator) -> None:
+    """PyTorch leaks worker threads (and memory) for every thread that calls it, and the HTTP
+    server uses a new thread per request, so every model call must share one thread."""
+    spy = ThreadSpy(list(VALID) * 40)
+    app.pipeline = MrzPipeline(FakeDetector(), spy, PipelineConfig(workers=1))
+    app.models_state = "ready"
+    for _ in range(6):
+        worker = threading.Thread(target=lambda: app.preview(0, QUAD, 2))  # a request thread
+        worker.start()
+        worker.join()
+    assert len(spy.threads) == 1 and threading.get_ident() not in spy.threads
+
+
 def test_save_validates_and_counts_detector_progress(app: Annotator) -> None:
     with pytest.raises(ValidationError):
         app.save(0, {"status": "done", "lines": [VALID[0], VALID[1][:-1]]})
