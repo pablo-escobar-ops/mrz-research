@@ -83,7 +83,11 @@ class AnnotateConfig(StrictModel):
     host: str = "127.0.0.1"  # loopback only: company images must not be served to the network
     port: int = Field(8765, ge=0, le=65535)  # 0: any free port
     open_browser: bool = True
-    models: bool = True  # baseline detector + recognizer: proposed corners, model readings
+    models: bool = True  # detector + recognizer: proposed corners, model readings
+    # Detector for the proposals only (benchmark and prepare keep using ``models.detector``):
+    # "baseline" (``models.detector``), "finetuned" (best run of the detector fine-tune), or a
+    # checkpoint path (relative paths start at the runs folder).
+    detector: str = "baseline"
     crop_line_height: int = Field(64, ge=16)  # pixels per line in the crops shown
     jpeg_quality: int = Field(90, ge=50, le=100)  # images sent to the browser
     cached_images: int = Field(6, ge=1)  # decoded images kept in memory

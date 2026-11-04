@@ -190,6 +190,28 @@ def collect_dataset(
     return report
 
 
+def annotate_detector(cfg: OnPremConfig, lay: Layout) -> Path:
+    """Detector checkpoint behind the review tool's proposals (``annotate.detector``).
+
+    Raises:
+        FileNotFoundError: if ``finetuned`` or a path is chosen and no such checkpoint exists.
+    """
+    from mrz.utils.run import resolve_checkpoint
+
+    choice = cfg.annotate.detector
+    if choice == "baseline":
+        return cfg.models.detector
+    if choice == "finetuned":
+        found = _finetuned_detector(cfg, lay)
+        if found is None:
+            raise FileNotFoundError(
+                "annotate.detector is 'finetuned' but the detector fine-tune has no best "
+                f"checkpoint in {lay.runs}; run finetune-det or use 'baseline'"
+            )
+        return found
+    return resolve_checkpoint(choice, lay.runs)
+
+
 def step_annotate(cfg: OnPremConfig, lay: Layout) -> None:
     """Serve the review tool on this machine until Ctrl+C (``mrz.private.annotator``)."""
     from mrz.pipeline.bench import BenchmarkConfig
@@ -207,7 +229,9 @@ def step_annotate(cfg: OnPremConfig, lay: Layout) -> None:
         cfg.detector_finetune_min_images,
     )
     if cfg.annotate.models:
-        app.load_models(lambda: _pipeline(cfg, cfg.models.detector, cfg.models.ocr))
+        detector = annotate_detector(cfg, lay)
+        logger.info("review tool: proposals from detector %s", detector.name)
+        app.load_models(lambda: _pipeline(cfg, detector, cfg.models.ocr))
     serve(app, cfg.annotate)
 
 
@@ -314,22 +338,28 @@ def step_finetune_det(cfg: OnPremConfig, lay: Layout) -> None:
     write_report(cfg, lay, "finetune_det", {"run": run.run_id, "config": train_cfg.name, **metrics})
 
 
+def _finetuned_detector(cfg: OnPremConfig, lay: Layout) -> Path | None:
+    """Best checkpoint of this run's detector fine-tune, or None if there is none."""
+    from mrz.detect import train as det_train
+    from mrz.utils.run import resolve_checkpoint
+
+    det_name = _run_name(
+        load_config(cfg.detector_finetune_config, det_train.DetTrainConfig).name, cfg
+    )
+    try:
+        return resolve_checkpoint(det_name, lay.runs)
+    except FileNotFoundError:
+        return None
+
+
 def _finetuned(cfg: OnPremConfig, lay: Layout) -> tuple[Path, Path]:
     """Best fine-tuned (recognizer, detector); the detector falls back to the baseline."""
-    from mrz.detect import train as det_train
     from mrz.ocr import train as ocr_train
     from mrz.utils.run import resolve_checkpoint
 
     ocr_name = _run_name(load_config(cfg.ocr_finetune_config, ocr_train.OcrTrainConfig).name, cfg)
     ocr = resolve_checkpoint(ocr_name, lay.runs)
-    det_name = _run_name(
-        load_config(cfg.detector_finetune_config, det_train.DetTrainConfig).name, cfg
-    )
-    try:
-        det = resolve_checkpoint(det_name, lay.runs)
-    except FileNotFoundError:
-        det = cfg.models.detector
-    return ocr, det
+    return ocr, _finetuned_detector(cfg, lay) or cfg.models.detector
 
 
 def finetune_runs(cfg: OnPremConfig, lay: Layout) -> dict[str, Path | None]:
