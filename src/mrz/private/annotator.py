@@ -26,11 +26,12 @@ import threading
 import webbrowser
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import parse_qs, urlsplit
 
 import cv2
@@ -65,6 +66,7 @@ STATIC = Path(__file__).with_name("annotator_ui")
 STATIC_FILES = {"app.js": "text/javascript", "app.css": "text/css"}
 TOKEN_PLACEHOLDER = "__MRZ_SESSION_TOKEN__"
 MAX_BODY = 1 << 20
+T = TypeVar("T")
 # A line of any MRZ is about 20-30 times wider than tall. Beyond this a block is a degenerate
 # proposal or drawing, and its line crops would be too wide to show (JPEG: 65500 px) or to hold.
 MAX_LINE_ASPECT = 80.0
@@ -291,7 +293,10 @@ class Annotator:
         self._sizes: dict[int, tuple[int, int]] = {}
         self._suggestions: dict[int, dict[str, Any]] = {}
         self._cache_lock = threading.Lock()
-        self._infer_lock = threading.Lock()
+        # All model calls run on this one long-lived thread. The HTTP server starts a new thread
+        # per request, and PyTorch's CPU backend leaves its OpenMP worker threads (~19 and ~2 MB)
+        # behind for every thread that calls it: a few hundred requests exhaust the machine.
+        self._infer_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="infer")
 
     # --- models -------------------------------------------------------------------------------
 
@@ -301,7 +306,7 @@ class Annotator:
         def run() -> None:
             self.models_state = "loading"
             try:
-                self.pipeline = loader()
+                self.pipeline = self._infer(loader)
             except (ImportError, OSError, RuntimeError, KeyError, ValueError) as exc:
                 logger.warning("review tool without models: %s", type(exc).__name__)
                 self.models_state = f"unavailable ({type(exc).__name__})"
@@ -313,8 +318,13 @@ class Annotator:
         thread.start()
         return thread
 
+    def _infer(self, fn: Callable[[], T]) -> T:
+        """Run ``fn`` on the inference thread (one at a time) and return its result."""
+        return self._infer_pool.submit(fn).result()
+
     def close(self) -> None:
         """Release the pipeline's worker threads."""
+        self._infer_pool.shutdown(wait=True)
         if self.pipeline is not None:
             self.pipeline.close()
 
@@ -479,8 +489,7 @@ class Annotator:
                     for q in split.quads
                 ]
             )
-            with self._infer_lock:
-                decoded = self.codec.decode(pipeline.recognizer(inputs))
+            decoded = self._infer(lambda: self.codec.decode(pipeline.recognizer(inputs)))
             for line, d in zip(lines, decoded, strict=True):
                 line["reading"] = d.text
                 line["confidences"] = [round(float(c), 3) for c in d.confidences]
@@ -501,17 +510,20 @@ class Annotator:
         item = self.item(index)
         image = self.image_rgb(index)
         n_lines = len(item.lines) if len(item.lines) in (2, 3) else 2
-        with self._infer_lock:
+
+        def read() -> list[Any]:
             found = pipeline.detect([image])[0]
             blocks: list[tuple[Any, Quad]] = []
             for kind, block in (("quad", found.quad), ("rotated", found.rotated)):
                 if block is not None and not _elongated(block, n_lines):
                     blocks += [(kind, block), (f"{kind}_180", rotate_180(block))]
-            readings = [
+            return [
                 r
                 for r in (pipeline.read_blocks(image, blocks, n_lines) if blocks else [])
                 if r.failure is None and r.block is not None
             ]
+
+        readings = self._infer(read)
         if not readings:
             result: dict[str, Any] = {"quad": None, "reason": "no MRZ found by the detector"}
         else:
