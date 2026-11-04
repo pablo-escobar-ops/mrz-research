@@ -917,6 +917,143 @@ def plot_e2e_breakdown(
     return fig
 
 
+def _compare_lines(truth: Sequence[str], read: Sequence[str]) -> list[str]:
+    """``truth`` / ``read`` / ``^`` marks for every line on both sides (monospace text).
+
+    Every line of either side is listed: a wrong line count is itself a failure to see.
+    """
+    out = []
+    for i in range(max(len(truth), len(read))):
+        gt = truth[i] if i < len(truth) else ""
+        got = read[i] if i < len(read) else None
+        width = max(len(gt), len(got or ""))
+        marks = "".join(
+            " " if a == b else "^"
+            for a, b in zip(gt.ljust(width), (got or "").ljust(width), strict=True)
+        )
+        shown = "(none)" if got is None else got or "(empty)"
+        out += [f"truth {gt or '(none)'}", f"read  {shown}", f"      {marks}"]
+    return out
+
+
+def _draw_quads(ax: "Axes", block: Any, lines: Sequence[Any], color: str) -> None:
+    """MRZ block (thick) and line quads (thin, numbered) as closed polygons."""
+    from matplotlib.patches import Polygon
+
+    if block is not None:
+        ax.add_patch(Polygon(np.asarray(block), closed=True, fill=False, ec=color, lw=2.2))
+    for i, quad in enumerate(lines, start=1):
+        q = np.asarray(quad)
+        ax.add_patch(Polygon(q, closed=True, fill=False, ec=color, lw=1.0, ls="--"))
+        ax.annotate(
+            str(i),
+            q[0],
+            xytext=(-9, 0),
+            textcoords="offset points",
+            color=color,
+            fontsize=8,
+            fontweight="bold",
+            va="top",
+        )
+
+
+def localization_gallery(
+    rows: Sequence[dict[str, Any]],
+    images_root: Path,
+    outcome: str,
+    n: int = 6,
+    seed: int = 0,
+) -> "Figure":
+    """Random examples of one localization outcome. ON-PREM VIEWING ONLY.
+
+    Args:
+        rows: ``mrz.private.localize.read_localization`` rows (``onprem_only``).
+        images_root: Company images.
+        outcome: ``"success"`` (annotated or aligned) or ``"failed"``.
+        n: Number of examples.
+        seed: Which examples (another seed shows others).
+
+    Each row: the whole image with the MRZ block and its lines (green: used for training and
+    testing; red: the best rejected candidate, if any), a zoom on the block, and the known
+    MRZ vs the baseline's reading of that block. Shows company images and MRZ text: never
+    save it, never transfer the notebook with it.
+    """
+    import random
+
+    import cv2
+
+    from mrz.data.imageio import read_bgr
+
+    wanted = {"success": ("annotated", "aligned"), "failed": ("failed",)}[outcome]
+    pool = [r for r in rows if r["localization"] in wanted]
+    picks = random.Random(seed).sample(pool, min(n, len(pool)))
+    color = GOOD if outcome == "success" else BAD
+    title = "Located MRZ lines" if outcome == "success" else "Images whose MRZ was not located"
+    with _style():
+        fig, axes = _figure(max(1, len(picks)), 3, width=4.6, height=3.0)
+        if not picks:
+            _empty(axes[0, 0], title, f"no {outcome} examples")
+            for ax in axes[0, 1:]:
+                ax.set_axis_off()
+            return fig
+        fig.suptitle(
+            f"{title}: {len(picks)} of {len(pool)} (seed {seed})",
+            color=INK,
+            fontsize=10,
+            x=0.01,
+            ha="left",
+        )
+        for (full, zoom, info), row in zip(axes, picks, strict=False):
+            image = cv2.cvtColor(read_bgr(images_root / row["image_path"]), cv2.COLOR_BGR2RGB)
+            for ax in (full, zoom, info):
+                ax.set_axis_off()
+            full.imshow(image)
+            _draw_quads(full, row["block"], row["line_quads"], color)
+            zoom.imshow(image)
+            _draw_quads(zoom, row["block"], row["line_quads"], color)
+            if row["block"] is not None:
+                q = np.asarray(row["block"])
+                pad = 0.15 * max(np.ptp(q[:, 0]), np.ptp(q[:, 1]))
+                zoom.set_xlim(q[:, 0].min() - pad, q[:, 0].max() + pad)
+                zoom.set_ylim(q[:, 1].max() + pad, q[:, 1].min() - pad)  # image y points down
+            else:
+                zoom.text(
+                    0.5,
+                    0.5,
+                    "no MRZ block found",
+                    ha="center",
+                    va="center",
+                    color=BAD,
+                    transform=zoom.transAxes,
+                )
+            cer = row["align_cer"]
+            head = [
+                f"{row['localization']}  ({row['split']})"
+                + (f"  baseline CER {100 * cer:.1f}%" if cer is not None else ""),
+                textwrap.fill(row["reason"], 60) if row["reason"] else "",
+                "",
+            ]
+            body = (
+                _compare_lines(row["texts"], row["reading"])
+                if row["reading"]
+                else [
+                    "known MRZ (not read: corners annotated)" if row["block"] else "",
+                    *row["texts"],
+                ]
+            )
+            info.text(
+                0,
+                0.5,
+                "\n".join([*head, *body]),
+                family="monospace",
+                fontsize=7,
+                va="center",
+                transform=info.transAxes,
+                color=INK,
+            )
+    return fig
+
+
 def failure_gallery(
     predictions: Sequence["E2EPrediction"],
     records: Sequence["ManifestRecord"],
@@ -948,18 +1085,8 @@ def failure_gallery(
                 f"CER {100 * p.cer:.1f}%  candidate {p.candidate}  failure {p.failure}  "
                 f"lines read {len(p.pred)} of {len(p.gt)}",
                 "",
+                *_compare_lines(p.gt, p.pred),
             ]
-            # Every line on both sides: a wrong line count is itself the failure to see.
-            for i in range(max(len(p.gt), len(p.pred))):
-                gt = p.gt[i] if i < len(p.gt) else ""
-                read = p.pred[i] if i < len(p.pred) else None
-                width = max(len(gt), len(read or ""))
-                marks = "".join(
-                    " " if a == b else "^"
-                    for a, b in zip(gt.ljust(width), (read or "").ljust(width), strict=True)
-                )
-                shown = "(none)" if read is None else read or "(empty)"
-                text += [f"truth {gt or '(none)'}", f"read  {shown}", f"      {marks}"]
             ax.text(
                 0.37,
                 0.5,
