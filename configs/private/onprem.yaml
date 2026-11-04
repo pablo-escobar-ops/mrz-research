@@ -3,6 +3,7 @@
 # Relative paths are relative to the bundle root (the current directory).
 dataset_csv: private_data/dataset.csv   # the company CSV (templates/private_dataset_template.csv)
 images_root: private_data/images        # image_path in the CSV is relative to this folder
+annotations: private_data/annotations.jsonl  # reviews from `annotate` (on-prem data), applied by intake
 workdir: work                           # work/onprem_only (never transfer), work/report (aggregates)
 models:                                 # shipped baselines (public data only)
   ocr: models/ocr_baseline.pt
@@ -51,3 +52,11 @@ collect:                                # notebook 09 section 2 / `python -m mrz
   labels_dir: private_data/labels       # local mirror of the label files (on-prem only)
   workers: 16                           # parallel image downloads
   capture: null                         # photo / scan_upright / ... if known for all images
+annotate:                               # `python -m mrz.private annotate`: review tool in the browser
+  host: 127.0.0.1                       # loopback only (enforced): never served to the network
+  port: 8765                            # 0 = any free port
+  open_browser: true
+  models: true                          # baseline models propose corners and read the lines
+  crop_line_height: 64                  # pixels per line in the crops shown
+  jpeg_quality: 90
+  cached_images: 6

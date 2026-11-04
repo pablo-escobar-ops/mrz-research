@@ -15,6 +15,9 @@ Input contract (``templates/private_dataset_template.csv``):
 ``mrz_quad`` is in pixels of the image as displayed (EXIF orientation applied), around all MRZ
 lines. It enables detector fine-tuning; without it, lines are located by the baseline models.
 
+Reviews made with the annotation tool (``mrz.private.annotations``: MRZ corners, corrected MRZ
+text, exclusions) are overlaid on the CSV rows before validation, if a review file is given.
+
 Rows that fail validation are excluded and **counted** (never printed with their content).
 Splits are by document (paper, Exp 3: 70/15/15): the ``split`` column if the CSV has one,
 otherwise ``document_split`` (a seeded hash of the document id, so a document keeps its split
@@ -242,11 +245,31 @@ def check_no_leakage(samples: Sequence[PrivateSample]) -> None:
         raise ValueError(f"{leaked} documents appear in more than one split")
 
 
-def intake(csv_path: Path, images_root: Path, config: IntakeConfig) -> IntakeResult:
-    """Validate, deduplicate, split and summarize the company dataset."""
+def intake(
+    csv_path: Path,
+    images_root: Path,
+    config: IntakeConfig,
+    annotations: Path | None = None,
+) -> IntakeResult:
+    """Validate, deduplicate, split and summarize the company dataset.
+
+    Args:
+        csv_path: The company CSV.
+        images_root: ``image_path`` is relative to this folder.
+        config: Split and subset settings.
+        annotations: Review file of the annotation tool, overlaid on the CSV if it exists.
+    """
     rows = read_rows(csv_path)
+    n_rows = len(rows)
+    review: dict[str, Any] | None = None
+    if annotations is not None and annotations.is_file():
+        from mrz.private.annotations import apply_annotations, read_annotations
+
+        rows, review = apply_annotations(rows, read_annotations(annotations), config)
     samples: list[PrivateSample] = []
     problems: Counter[str] = Counter()
+    if review and review["excluded"]:
+        problems["excluded in review"] = review["excluded"]
     seen: set[str] = set()
     given: dict[str, set[str]] = {}  # doc_key -> splits named in the optional `split` column
     for row in track(rows, "intake", len(rows), "row"):
@@ -272,8 +295,10 @@ def intake(csv_path: Path, images_root: Path, config: IntakeConfig) -> IntakeRes
     fixed: dict[str, Split] = {k: cast(Split, next(iter(v))) for k, v in given.items()}
     samples = assign_splits(samples, config, fixed)
     check_no_leakage(samples)
-    report = summarize(samples, rows=len(rows), problems=problems, config=config)
-    logger.info("intake: %d of %d rows usable", len(samples), len(rows))
+    report = summarize(samples, rows=n_rows, problems=problems, config=config)
+    if review is not None:
+        report["review"] = review
+    logger.info("intake: %d of %d rows usable", len(samples), n_rows)
     return IntakeResult(samples, report)
 
 
