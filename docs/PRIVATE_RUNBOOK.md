@@ -139,6 +139,11 @@ python -m mrz.private annotate             # opens http://127.0.0.1:8765/ ; Ctrl
   you (the detector candidate read closest to the label, as in `prepare`) and every line shows
   the model's reading under the label, character by character, with differences highlighted.
   Without PyTorch the tool still works; you draw the corners yourself.
+- After a detector fine-tune, `annotate.detector: finetuned` (or a checkpoint path) gives better
+  proposals for the remaining images. It affects the review tool only: `prepare` and the
+  benchmark's baseline keep using `models.detector`. Proposals pull reviewers towards the
+  model's own corners, so label the **test** split without them (`annotate.models: false`, or
+  draw the corners with `D`) if you want its detector numbers to stay honest.
 - The line crops are cut exactly as `prepare` will cut them from your corners (same line
   splitter, same OCR window), and each text field is spaced to the characters of its crop.
 - For each image: check the corners (the thick edge with the arrow is the top of the first

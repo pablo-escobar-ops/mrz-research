@@ -56,7 +56,9 @@ annotate:                               # `python -m mrz.private annotate`: revi
   host: 127.0.0.1                       # loopback only (enforced): never served to the network
   port: 8765                            # 0 = any free port
   open_browser: true
-  models: true                          # baseline models propose corners and read the lines
+  models: true                          # models propose corners and read the lines
+  detector: baseline                    # proposals from: baseline | finetuned | <checkpoint path>
+                                        # (the benchmark's baseline stays models.detector)
   crop_line_height: 64                  # pixels per line in the crops shown
   jpeg_quality: 90
   cached_images: 6
